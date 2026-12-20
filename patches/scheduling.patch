@@ -182,7 +182,20 @@
 +  if [ -n "$OVERLAY_BRIEF_TMP" ]; then rm -f -- "$OVERLAY_BRIEF_TMP" || true; fi
    if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
      [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
-@@ -4531,4 +4533,21 @@
+@@ -2488,4 +2490,12 @@
+     fm_backend_resolve
+     BACKEND=$FM_BACKEND_RESOLVED
++  fi
++  if [ -n "${FM_OVERLAY_PLAN:-}" ]; then
++    if [ "$BACKEND_SET" -eq 1 ] || [ "$(fm_lease_actor)" != branch ] || ! fm_lease_away_relocated; then
++      echo 'error: overlay automatic starts require normal backend resolution in the current away posture' >&2
++      exit 1
++    fi
++    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
++      "$SCRIPT_DIR/fm-overlay-queue.py" backend "$BACKEND" || exit 1
+   fi
+   fm_backend_validate_spawn "$BACKEND" || exit 1
+@@ -4531,4 +4541,21 @@
  # lane-admission lock in the local root home, held until publication so two
  # spawns cannot take the same open lane. A deferral leaves work queued or saved.
 +OVERLAY_WORKLOAD=
@@ -204,7 +217,7 @@
 +fi
  if { { [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; } || [ "$RELAUNCH_INACTIVE_ADMISSION" = 1 ]; } &&
    [ -e "$CONFIG/lane-capacity" ] &&
-@@ -4546,6 +4565,16 @@
+@@ -4546,6 +4573,16 @@
    SPAWN_LANE_ADMISSION_LOCK_HELD=1
    SPAWN_LANE_RC=0
 +  if [ "$OVERLAY_ADMIT" = 1 ]; then
@@ -222,7 +235,7 @@
 +    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate ${OVERLAY_WORKLOAD:+"$OVERLAY_WORKLOAD"} </dev/null || SPAWN_LANE_RC=$?
    case "$SPAWN_LANE_RC" in
      0) ;;
-@@ -4562,4 +4591,8 @@
+@@ -4562,4 +4599,8 @@
    esac
  fi
 +if [ "$OVERLAY_ADMIT" = 1 ] && [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" != 1 ]; then
@@ -231,7 +244,7 @@
 +fi
  [ -f "$BRIEF" ] || {
    echo "error: task $ID has no brief at inaccessible data path $BRIEF" >&2
-@@ -4625,4 +4658,8 @@
+@@ -4625,4 +4666,8 @@
    {
      fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
 +      if [ "$OVERLAY_WORKLOAD" = light ] || [ "$OVERLAY_WORKLOAD" = coding ]; then
@@ -240,12 +253,12 @@
 +      fi &&
        printf '\n' &&
        cat "$SOURCE_BRIEF" &&
-@@ -5190,4 +5227,12 @@
+@@ -5190,4 +5235,12 @@
    fi
    spawn_preflight_actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
 +  if [ -n "${FM_OVERLAY_PLAN:-}" ]; then
-+    if [ "$RELAUNCH" -ne 0 ] || [ "$BACKEND" != tmux ] || [ "$spawn_preflight_actor" != branch ] || ! fm_lease_away_relocated; then
-+      echo 'error: overlay automatic starts require a fresh tmux spawn in the current away posture' >&2
++    if [ "$RELAUNCH" -ne 0 ] || [ "$spawn_preflight_actor" != branch ] || ! fm_lease_away_relocated; then
++      echo 'error: overlay automatic starts require a fresh spawn in the current away posture' >&2
 +      exit 1
 +    fi
 +    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_DATA_OVERRIDE=$DATA \
@@ -253,7 +266,7 @@
 +  fi
    if [ "$RELAUNCH" -ne 1 ] && [ "$spawn_preflight_actor" = branch ] && fm_lease_away_relocated; then
      if [ "$BACKLOG_ROW_STATE" != "queued no no" ]; then
-@@ -7722,4 +7767,5 @@
+@@ -7722,4 +7775,5 @@
    [ -z "${BUSY_GEN:-}" ] || echo "busy_gen=$BUSY_GEN"
    echo "spawn_gen=$SPAWN_GEN"
 +  [ -z "$OVERLAY_WORKLOAD" ] || echo "workload_class=$OVERLAY_WORKLOAD"

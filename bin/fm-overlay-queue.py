@@ -26,6 +26,7 @@ JOURNAL = STATE / ".overlay-queue.json"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 CLASSES = ("light", "coding", "heavy")
+BACKENDS = ("tmux", "herdr")
 RETRY = (60, 300, 900)
 MAX_BYPASSES = 2
 
@@ -60,7 +61,7 @@ def load_plan():
     raw = read(PLAN)
     plan = json.loads(raw)
     if (not isinstance(plan, dict) or set(plan) != {"version", "backend", "away_sha256", "tasks"}
-            or type(plan["version"]) is not int or plan["version"] != 1 or plan["backend"] != "tmux"
+            or type(plan["version"]) is not int or plan["version"] != 1 or plan["backend"] not in BACKENDS
             or not matches(SHA, plan["away_sha256"]) or not isinstance(plan["tasks"], list)
             or len(plan["tasks"]) > 32):
         raise Refusal("invalid overlay queue plan")
@@ -206,7 +207,7 @@ def save(epoch, prior):
 def revision():
     # Don't key retries on timestamps or raw probe jitter. Opens/closures of
     # the live fit verdict are tracked separately from task occupancy changes.
-    fields = [b""]
+    fields = [os.fsencode(os.environ.get("FM_BACKEND", ""))]
     for path in sorted(STATE.glob("*.meta")):
         try:
             raw = read(path)
@@ -221,8 +222,9 @@ def revision():
                 fields.extend(line for line in read(park).splitlines() if line.startswith((b"spawn_gen=", b"pending=")))
             except FileNotFoundError:
                 pass
-    if exists(CONFIG / "project-capacity"):
-        fields.append(read(CONFIG / "project-capacity"))
+    for name in ("backend", "project-capacity"):
+        if exists(CONFIG / name):
+            fields.extend((name.encode(), read(CONFIG / name)))
     return digest(b"\0".join(fields))
 
 
@@ -244,7 +246,8 @@ def spawn(row, epoch):
     profile = resolution.get("profile") if isinstance(resolution, dict) else None
     if not isinstance(profile, dict) or resolution.get("task") != task or resolution.get("status") != "clear":
         return "route-not-clear"
-    args = [task, project, "--backend", "tmux"]
+    # The plan authorizes the effective runtime; it never overrides selection.
+    args = [task, project]
     args += ["--scout"] if row["kind"] == "scout" else ["--mode", "no-mistakes", "--yolo", "off"]
     for field in ("harness", "model", "effort", "account", "hermes_profile"):
         value = profile.get(field)
@@ -263,6 +266,8 @@ def spawn(row, epoch):
         return "ownership-needs-reconciliation"
     if result.returncode == 75:
         return "guard-deferred:recheck-project-lane-or-spawn-lock"
+    if "overlay queue: configured runtime does not match the authorized queue backend" in result.stderr.splitlines():
+        return "backend-mismatch:review-plan-and-configured-runtime"
     return f"spawn-refused:{result.returncode}:inspect-guarded-spawn"
 
 
@@ -336,6 +341,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run")
+    backend = commands.add_parser("backend")
+    backend.add_argument("resolved")
     wake = commands.add_parser("wake")
     wake.add_argument("productive", choices=("0", "1"))
     for name in ("class", "render", "check"):
@@ -348,6 +355,12 @@ def main():
     if args.command in ("wake", "run") and not exists(PLAN):
         return 3
     plan, epoch = load_plan()
+    if args.command == "backend":
+        if os.environ.get("FM_OVERLAY_PLAN") != epoch or not away_matches(plan):
+            raise Refusal("queued authorization changed; refresh the plan")
+        if args.resolved != plan["backend"]:
+            raise Refusal("configured runtime does not match the authorized queue backend")
+        return 0
     if args.command in ("class", "render", "check"):
         workload, raw = check_binding(plan, epoch, args.task, args.project, args.kind, args.brief,
                                       getattr(args, "workload", None), args.command == "check")

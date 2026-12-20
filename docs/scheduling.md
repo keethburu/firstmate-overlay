@@ -40,7 +40,9 @@ The following illustrates the schema; fill both hashes from the exact file bytes
 Order is the array order, not the order of probe results or backlog text, and a plan can list at most 32 distinct tasks.
 Use `light` only for bounded investigations, `coding` for ordinary editing and focused checks, and `heavy` for authorized jobs with a substantial build or test footprint.
 A ship must be eligible for ordinary `no-mistakes` intake with automatic landing off; the automated path does not choose a different delivery mode or override selection.
-The automated start adapter is tmux only; it does not operate Herdr or any other runtime.
+For automatic starts, the plan's `backend` must be `tmux` or `herdr` and match Firstmate's ordinary backend resolution.
+The queue never passes a backend override; a mismatch refuses before runtime checks, and matching work still uses the selected backend's existing spawn guards.
+Herdr route selection is covered synthetically, not by starting or changing a live Herdr session.
 Workload-aware admission itself uses the shared spawn gate, regardless of runtime backend.
 
 ## Admission and recovery

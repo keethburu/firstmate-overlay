@@ -1,5 +1,8 @@
 {
+  "bin/backends/herdr.sh": "65576342444d4e02f058a1fd28c64393c86ab1bcdf9cd3504125f5887ce63c55",
+  "bin/backends/tmux.sh": "c1ee165e05f9cfe5538559a40399e41e62e5e2cb33b081d5f83cd4993d68ce29",
   "bin/fm-afk-contract.sh": "4112230e928c313ddf1a244692ac02bc854ad30413e8513a41be33ed74b39988",
+  "bin/fm-backend.sh": "e8e2d572e5c1bf49f31826b3709666abe29aaf3cf0411eb36ace0c54fb238483",
   "bin/fm-backlog-transition-lib.sh": "8601fe929b9cae8cc04023d00dc4be5f727d385273b83d6ed8129dd1137e53dd",
   "bin/fm-branch-prompt.sh": "10a0ab559169988a2831ded2379bbc585f37abcb86c177a21a6a304acb494d27",
   "bin/fm-capacity.sh": "29df95b6f1164de44283e020a8e1a07ae91808414743efd803d08063fe771448",

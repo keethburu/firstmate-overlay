@@ -44,12 +44,15 @@ elif name == 'fm-dispatch-resolve.sh':
         (root / 'world.json').write_text(json.dumps(world))
 elif name == 'fm-spawn.sh':
     task, project = args[0], Path(args[1]).name
-    assert args[2:4] == ['--backend', 'tmux']
+    assert '--backend' not in args and not any(arg.startswith('--backend=') for arg in args)
+    selected = (root / 'config/backend').read_text().strip()
     kind = 'scout' if '--scout' in args else 'ship'
-    assert kind == 'scout' or args[4:8] == ['--mode', 'no-mistakes', '--yolo', 'off']
+    assert kind == 'scout' or args[2:6] == ['--mode', 'no-mistakes', '--yolo', 'off']
     brief = root / 'data' / task / 'brief.md'
     queue = Path(__file__).parent / 'fm-overlay-queue.py'
     prefix = [queue]; request = [task, project, kind, brief]
+    backend = subprocess.run(prefix + ['backend', selected], check=False)
+    if backend.returncode: sys.exit(backend.returncode)
     cls = subprocess.check_output(prefix + ['class'] + request, text=True).strip()
     subprocess.run(prefix + ['check'] + request + [cls], check=True)
     if task in world.get('project_full', []): sys.exit(75)
@@ -60,7 +63,7 @@ elif name == 'fm-spawn.sh':
             time.sleep(.02)
         else: sys.exit(1)
     with (root / 'starts.log').open('a') as log: print(task, file=log)
-    (root / 'state' / (task + '.meta')).write_text('kind=' + kind + '\nworkload_class=' + cls + '\n')
+    (root / 'state' / (task + '.meta')).write_text('kind=' + kind + '\nworkload_class=' + cls + '\nbackend=' + selected + '\n')
 else:
     raise SystemExit('unexpected fixture call')
 '''
@@ -84,6 +87,7 @@ class QueueTest(unittest.TestCase):
             (self.home / name).mkdir(parents=True)
         self.away.write_text('fixture authority\n')
         (self.home / 'config/lane-capacity').write_text('auto\nadmit-spawns\n')
+        (self.home / 'config/backend').write_text('tmux\n')
         self.queue = self.bin / 'fm-overlay-queue.py'
         shutil.copy2(ROOT / 'bin/fm-overlay-queue.py', self.queue)
         stub = self.bin / 'fixture.py'
@@ -94,7 +98,7 @@ class QueueTest(unittest.TestCase):
             (self.bin / cmd).symlink_to(stub.name)
         self.env = {'FM_HOME': str(self.home), 'FM_SUPERVISION_ACTOR': 'branch', 'PATH': os.defpath}
 
-    def approve(self, *rows):
+    def approve(self, *rows, backend='tmux'):
         tasks = []
         for task, cls in rows:
             brief = self.home / 'data' / task / 'brief.md'
@@ -102,7 +106,7 @@ class QueueTest(unittest.TestCase):
             brief.write_text('Fixture task\n')
             tasks.append(dict(id=task, repo='demo', kind='scout', **{'class': cls},
                               brief_sha256=sha(brief), overflow=(cls == 'heavy')))
-        self.plan.write_text(json.dumps(dict(version=1, backend='tmux', away_sha256=sha(self.away), tasks=tasks)))
+        self.plan.write_text(json.dumps(dict(version=1, backend=backend, away_sha256=sha(self.away), tasks=tasks)))
 
     def inputs(self, ready, **kwargs):
         self.world.write_text(json.dumps(dict(capacity={}, ready='\n'.join(f'{task}\tscout\tdemo' for task in ready)) | kwargs))
@@ -185,6 +189,16 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.wake(), '')
         self.inputs(['first', 'second'], live=3, spend=4)
         self.assertTrue(self.wake())
+
+    def test_configured_herdr_routes_without_an_override(self):
+        self.approve(('item', 'light'), backend='herdr')
+        self.inputs(['item'])
+        self.assertIn('backend-mismatch', self.call())
+        self.assertEqual(self.log(), [])
+        (self.home / 'config/backend').write_text('herdr\n')
+        self.assertIn('item: started', self.call())
+        self.assertIn('backend=herdr', (self.home / 'state/item.meta').read_text())
+        self.assertEqual(self.log(), ['item'])
 
     def test_passes_serialize_through_publication(self):
         self.approve(('item', 'light'))
