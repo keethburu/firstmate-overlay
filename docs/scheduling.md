@@ -71,14 +71,14 @@ A changed fit verdict or recorded occupancy reopens consideration without waitin
 If the queue has demand but no worker is verified working, the watcher emits a queue-level recovery wake, not a claim that a quiet worker can be freed.
 No automatic recovery tears down a worker, edits a hold, releases an ambiguous place or restarts a shared validator.
 
-For an explicitly overflow-authorized heavy row with a local resource shortfall (`memory`, `cpu`, or `disk`), the queue checks for an operator-supplied `overflow` guard policy in `config/overlay-queue.json` (`provider: "hetzner"`, bounded `max_cost_eur`, bounded `max_minutes`, `privacy_scope` in `public-only` or `approved-private`, and `require_verified_cleanup: true`) and an executable `bin/fm-hetzner-overflow.sh` adapter whose `--check-guards` command attests enforceable `cost_cap`, `privacy`, `authorization`, `expiry`, and `verified_cleanup`.
-When all controls are attested and the away spend cap and host safety gates are open, `run` claims the task lease, re-verifies away authorization, brief digest, and readiness, hands off through `--handoff`, and writes `state/<task>.overflow-handoff` so a handed-off task cannot be provisioned twice.
-When any required control, policy field, or adapter attestation is absent or refuses, the queue reports `overflow-guard-unavailable` (or `overflow-refused:...`) and leaves the row queued without submitting a VM or transferring data.
+This overlay is local-scheduling only and contains no executable cloud handoff or provisioning paths.
+For an explicitly overflow-authorized heavy row (`class: "heavy"`, `overflow: true`) with a local resource shortfall (`memory`, `cpu`, or `disk`), the queue defers with `overflow-guard-unavailable:<reason>` and leaves the row queued without invoking any external cloud command, submitting a VM, or transferring data.
+Any existing `state/<task>.overflow-handoff` ownership evidence is preserved untouched and prevents the queue from re-launching that task locally.
 
 ## Isolated verification and benchmark replay
 
-Run `python3 tests/test_queue.py` for the queue protocol, stale-plan binding, and fake guarded overflow handoff and refusal paths.
-Run `python3 tests/test_benchmark.py` or `python3 benchmarks/replay.py` to replay the synthetic public idle-period fixtures (`benchmarks/fixtures/synthetic-idle-periods.json`) comparing vanilla pooled admission against workload-aware admission, backfilling, and guarded overflow.
+Run `python3 tests/test_queue.py` for the queue protocol, stale-plan binding, local backfill/safety rules, and absence of cloud side effects.
+Run `python3 tests/test_benchmark.py` or `python3 benchmarks/replay.py` to replay the synthetic public idle-period fixtures (`benchmarks/fixtures/synthetic-idle-periods.json`) comparing vanilla pooled admission against local workload-aware admission, backfilling, and heavy-job deferral.
 To evaluate private historical idle periods, run `python3 benchmarks/replay.py /path/to/private-observations.json --evidence-kind private-observation-replay` outside the repository so private observations, project names, and paths stay out of the repo and PR.
 Replay outputs are simulated admission decisions over recorded or synthetic snapshots and explicitly list unknowns; they are not measured production wall-clock savings.
 Run `bash tests/capacity.test.sh /absolute/vanilla-export /absolute/overlay-export` against a qualified base staged both ways.

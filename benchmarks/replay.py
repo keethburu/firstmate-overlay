@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replay idle-period capacity snapshots to compare vanilla pooled admission against the overlay.
 
-Outputs simulated admission, backfill, and guarded overflow decisions. Replay results
+Outputs simulated local admission, backfill, and deferral decisions. Replay results
 are simulations over recorded or synthetic snapshots, never measured wall-clock savings.
 """
 
@@ -24,7 +24,6 @@ REPLAY_UNKNOWNS = [
     "actual task runtime duration and completion time",
     "post-startup peak memory, CPU, or disk variance",
     "transient host memory-pressure (PSI) bursts during execution",
-    "external overflow provider latency, queue time, and actual billed cost",
     "whether historical queued tasks had operator authorization and brief digests",
 ]
 
@@ -138,7 +137,6 @@ def simulate_baseline(period):
             deferred.append({"id": row["id"], "reason": reason})
     return {
         "local_starts": started,
-        "overflow_handoffs": [],
         "deferred": deferred,
         "zero_progress": len(started) == 0 and len(period.get("queue", [])) > 0,
     }
@@ -154,15 +152,13 @@ def simulate_overlay(period):
     reservations = [cost_for(cls) for cls in period.get("young_lanes", [])]
     live = host.get("live_workers", 0)
     spend_cap = host.get("spend_max_concurrent_workers")
-    guard_ready = bool(period.get("overflow_guard_ready", False))
 
     started = []
-    overflowed = []
     deferred = []
     bypasses = {}
     remaining = list(period.get("queue", []))
 
-    while len(started) + len(overflowed) < MAX_STARTS_PER_PASS:
+    while len(started) < MAX_STARTS_PER_PASS:
         progressed = False
         skipped = []
         pass_deferred = []
@@ -174,20 +170,12 @@ def simulate_overlay(period):
             else:
                 reason = admit_reason(host, cost_for(cls), reservations, overlay=True)
             if row.get("overflow") and cls == "heavy" and reason in ("memory", "cpu", "disk"):
-                reason = "overflow" if guard_ready else f"overflow-guard-unavailable:{reason}"
+                reason = f"overflow-guard-unavailable:{reason}"
 
             if reason == "fits":
                 started.append({"id": task, "class": cls})
                 reservations.append(cost_for(cls))
                 host["machine_lanes"] = host.get("machine_lanes", 0) + 1
-                live += 1
-                for missed in skipped:
-                    bypasses[missed] = bypasses.get(missed, 0) + 1
-                remaining.pop(idx)
-                progressed = True
-                break
-            if reason == "overflow":
-                overflowed.append({"id": task, "class": cls})
                 live += 1
                 for missed in skipped:
                     bypasses[missed] = bypasses.get(missed, 0) + 1
@@ -211,19 +199,17 @@ def simulate_overlay(period):
             reason = ("away-spend-cap" if spend_cap is not None and live >= spend_cap
                       else admit_reason(host, cost_for(cls), reservations, overlay=True))
             if row.get("overflow") and cls == "heavy" and reason in ("memory", "cpu", "disk"):
-                reason = "overflow" if guard_ready else f"overflow-guard-unavailable:{reason}"
+                reason = f"overflow-guard-unavailable:{reason}"
             entry = {"id": task, "class": cls, "reason": reason}
             if bypasses.get(task, 0) >= MAX_BYPASSES and (
                     reason in ("memory", "cpu", "disk") or reason.startswith("overflow-guard-unavailable:")):
                 entry["reserved_next_fit"] = True
             deferred.append(entry)
 
-    total_progressed = len(started) + len(overflowed)
     return {
         "local_starts": started,
-        "overflow_handoffs": overflowed,
         "deferred": deferred,
-        "zero_progress": total_progressed == 0 and len(period.get("queue", [])) > 0,
+        "zero_progress": len(started) == 0 and len(period.get("queue", [])) > 0,
     }
 
 
@@ -250,7 +236,6 @@ def replay(dataset, evidence_kind_override=None):
         "simulated_recovered_periods": sum(1 for r in results if r["simulated_recovered_from_zero_progress"]),
         "simulated_local_starts_baseline": sum(len(r["baseline"]["local_starts"]) for r in results),
         "simulated_local_starts_overlay": sum(len(r["overlay"]["local_starts"]) for r in results),
-        "simulated_overflow_handoffs_overlay": sum(len(r["overlay"]["overflow_handoffs"]) for r in results),
         "safety_refusals_preserved": sum(
             1 for r in results
             if r["baseline"]["zero_progress"] and r["overlay"]["zero_progress"]
@@ -280,18 +265,16 @@ def format_text(report):
         f"overlay zero-progress: {s['overlay_zero_progress_periods']}; "
         f"simulated recovered: {s['simulated_recovered_periods']}.",
         f"Simulated starts: baseline local={s['simulated_local_starts_baseline']}, "
-        f"overlay local={s['simulated_local_starts_overlay']}, "
-        f"overlay guarded overflow={s['simulated_overflow_handoffs_overlay']}.",
+        f"overlay local={s['simulated_local_starts_overlay']}.",
         f"Safety preserved: {s['safety_refusals_preserved']} blocked periods; "
-        f"unguarded overflow deferrals: {s['overflow_guard_deferrals']}.",
+        f"overflow deferrals: {s['overflow_guard_deferrals']}.",
         "Periods:",
     ]
     for item in report["periods"]:
         b_cnt = len(item["baseline"]["local_starts"])
         o_loc = len(item["overlay"]["local_starts"])
-        o_ovf = len(item["overlay"]["overflow_handoffs"])
         status = "recovered" if item["simulated_recovered_from_zero_progress"] else "unchanged"
-        lines.append(f"  - {item['id']}: baseline={b_cnt} local, overlay={o_loc} local + {o_ovf} overflow ({status})")
+        lines.append(f"  - {item['id']}: baseline={b_cnt} local, overlay={o_loc} local ({status})")
     lines.append("Unknowns (not measured by replay):")
     for u in report["unknowns"]:
         lines.append(f"  - {u}")

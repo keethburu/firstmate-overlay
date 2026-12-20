@@ -36,12 +36,7 @@ class BenchmarkReplayTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in p_backfill["overlay"]["local_starts"]], ["inv-1", "inv-2"])
         self.assertTrue(p_backfill["overlay"]["deferred"][0].get("reserved_next_fit"))
 
-        p_ovf_ok = by_id["heavy-overflow-guarded"]
-        self.assertTrue(p_ovf_ok["baseline"]["zero_progress"])
-        self.assertEqual([s["id"] for s in p_ovf_ok["overlay"]["overflow_handoffs"]], ["build-1"])
-        self.assertTrue(p_ovf_ok["simulated_recovered_from_zero_progress"])
-
-        p_ovf_no = by_id["heavy-overflow-unguarded"]
+        p_ovf_no = by_id["heavy-overflow-deferred"]
         self.assertTrue(p_ovf_no["overlay"]["zero_progress"])
         self.assertEqual(p_ovf_no["overlay"]["deferred"][0]["reason"], "overflow-guard-unavailable:memory")
 
@@ -49,13 +44,11 @@ class BenchmarkReplayTest(unittest.TestCase):
                         "unmeasurable-blocks-overlay", "unknown-class-conservative",
                         "away-spend-cap-blocks-all"):
             self.assertTrue(by_id[safe_id]["overlay"]["zero_progress"], safe_id)
-            self.assertEqual(by_id[safe_id]["overlay"]["overflow_handoffs"], [], safe_id)
 
         summary = report["summary"]
-        self.assertEqual(summary["total_periods"], 9)
-        self.assertEqual(summary["simulated_recovered_periods"], 3)
+        self.assertEqual(summary["total_periods"], 8)
+        self.assertEqual(summary["simulated_recovered_periods"], 2)
         self.assertEqual(summary["simulated_local_starts_overlay"], 4)
-        self.assertEqual(summary["simulated_overflow_handoffs_overlay"], 1)
         self.assertEqual(summary["overflow_guard_deferrals"], 1)
 
     def test_external_observation_file_and_text_output(self):
@@ -74,7 +67,6 @@ class BenchmarkReplayTest(unittest.TestCase):
                     },
                     "history": [{"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5}] * 5,
                     "young_lanes": [],
-                    "overflow_guard_ready": False,
                     "queue": [{"id": "t1", "class": "light", "overflow": False}],
                 }],
             }))

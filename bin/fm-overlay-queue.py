@@ -5,7 +5,6 @@ import argparse
 import fcntl
 import hashlib
 import json
-import math
 import os
 import re
 import stat
@@ -28,8 +27,6 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 CLASSES = ("light", "coding", "heavy")
 BACKENDS = ("tmux", "herdr")
-PRIVACY_SCOPES = ("public-only", "approved-private")
-OVERFLOW_CMD = "fm-hetzner-overflow.sh"
 RETRY = (60, 300, 900)
 MAX_BYPASSES = 2
 
@@ -63,24 +60,11 @@ def matches(pattern, value):
 def load_plan():
     raw = read(PLAN)
     plan = json.loads(raw)
-    required = {"version", "backend", "away_sha256", "tasks"}
-    if (not isinstance(plan, dict) or not required.issubset(plan)
-            or not set(plan).issubset(required | {"overflow"})
+    if (not isinstance(plan, dict) or set(plan) != {"version", "backend", "away_sha256", "tasks"}
             or type(plan["version"]) is not int or plan["version"] != 1 or plan["backend"] not in BACKENDS
             or not matches(SHA, plan["away_sha256"]) or not isinstance(plan["tasks"], list)
             or len(plan["tasks"]) > 32):
         raise Refusal("invalid overlay queue plan")
-    if "overflow" in plan:
-        overflow = plan["overflow"]
-        if (not isinstance(overflow, dict)
-                or set(overflow) != {"provider", "max_cost_eur", "max_minutes", "privacy_scope", "require_verified_cleanup"}
-                or overflow["provider"] != "hetzner"
-                or type(overflow["max_cost_eur"]) not in (int, float)
-                or not math.isfinite(overflow["max_cost_eur"]) or not (0 < overflow["max_cost_eur"] <= 100)
-                or type(overflow["max_minutes"]) is not int or not (1 <= overflow["max_minutes"] <= 240)
-                or overflow["privacy_scope"] not in PRIVACY_SCOPES
-                or overflow["require_verified_cleanup"] is not True):
-            raise Refusal("invalid overflow guard policy in overlay queue plan")
     ids = set()
     for row in plan["tasks"]:
         if (not isinstance(row, dict) or set(row) != {"id", "repo", "kind", "class", "brief_sha256", "overflow"}
@@ -158,39 +142,6 @@ def check_binding(plan, epoch, task, project, kind, path, workload=None, for_lau
     return selected, raw
 
 
-def overflow_args(policy):
-    return [
-        "--provider", policy["provider"],
-        "--max-cost-eur", str(policy["max_cost_eur"]),
-        "--max-minutes", str(policy["max_minutes"]),
-        "--privacy-scope", policy["privacy_scope"],
-        "--require-verified-cleanup",
-    ]
-
-
-def overflow_guards_ready(plan):
-    policy = plan.get("overflow")
-    if not policy:
-        return False
-    adapter = BIN / OVERFLOW_CMD
-    if not exists(adapter) or not os.access(adapter, os.X_OK):
-        return False
-    try:
-        result = call(OVERFLOW_CMD, "--check-guards", *overflow_args(policy), timeout=8)
-    except (Refusal, OSError):
-        return False
-    if result.returncode != 0:
-        return False
-    try:
-        attestation = json.loads(result.stdout)
-    except ValueError:
-        return False
-    return (isinstance(attestation, dict)
-            and attestation.get("provider") == policy["provider"]
-            and all(attestation.get(k) is True
-                    for k in ("cost_cap", "privacy", "authorization", "expiry", "verified_cleanup")))
-
-
 def capacity(workload):
     result = call("fm-capacity.sh", "--spawn-gate", workload, timeout=5)
     if result.returncode == 0:
@@ -207,7 +158,6 @@ def observations(plan, ready):
             or call("fm-capacity.sh", "--spawn-gate-enabled").returncode):
         raise Refusal("enable auto lane-capacity and admit-spawns before backfilling")
     probes = {}
-    overflow_ready = None
     queue = []
     count = call("fm-afk-contract.sh", "live-workers")
     cap = call("fm-afk-contract.sh", "field", "spend_max_concurrent_workers")
@@ -228,9 +178,7 @@ def observations(plan, ready):
                 probes[cls] = capacity(cls)
             reason = probes[cls]
         if row["overflow"] and reason in ("memory", "cpu", "disk"):
-            if overflow_ready is None:
-                overflow_ready = overflow_guards_ready(plan)
-            reason = "overflow" if overflow_ready else f"overflow-guard-unavailable:{reason}"
+            reason = f"overflow-guard-unavailable:{reason}"
         queue.append((row, reason))
     return queue
 
@@ -284,73 +232,7 @@ def revision():
 
 def actionable(reason, record, current, now):
     return (reason != record.get("observed") or current != record.get("revision")
-            or (reason in ("fits", "overflow") and record.get("tries", 0) <= len(RETRY) and now >= record.get("next", 0)))
-
-
-def save_overflow_receipt(task, receipt):
-    target_path = STATE / f"{task}.overflow-handoff"
-    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, prefix=".overlay-overflow.", delete=False) as out:
-        tmp = Path(out.name)
-        try:
-            json.dump(receipt, out)
-            out.flush()
-            os.fsync(out.fileno())
-            os.replace(tmp, target_path)
-        finally:
-            tmp.unlink(missing_ok=True)
-
-
-def overflow_handoff(row, plan, epoch):
-    task = row["id"]
-    policy = plan.get("overflow")
-    if not policy or not row["overflow"] or row["class"] != "heavy":
-        return "overflow-guard-unavailable:policy"
-    project = PROJECTS / row["repo"]
-    if not project.is_dir() or project.is_symlink():
-        return "missing-project"
-    receipt_path = STATE / f"{task}.overflow-handoff"
-    if exists(STATE / f"{task}.meta") or exists(STATE / f"{task}.backlog-close") or exists(receipt_path):
-        return "overflow-already-recorded"
-    if call("fm-lease.sh", "claim", task).returncode:
-        return "lease-busy"
-    if (load_plan()[1] != epoch or not away_matches(plan)
-            or approved_bytes(row, brief(row)) is None or key(row) not in ready_set()):
-        return "authorization-changed"
-    if not overflow_guards_ready(plan):
-        return "overflow-guard-unavailable:recheck"
-    result = call(
-        OVERFLOW_CMD, "--handoff", task, str(project), str(brief(row)),
-        *overflow_args(policy), timeout=30, extra={"FM_OVERLAY_PLAN": epoch},
-    )
-    if result.returncode == 0:
-        try:
-            payload = json.loads(result.stdout)
-        except ValueError:
-            payload = None
-        job_id = payload.get("job_id") if isinstance(payload, dict) else None
-        if (isinstance(payload, dict) and payload.get("status") == "handed-off"
-                and payload.get("provider") == policy["provider"]
-                and isinstance(job_id, str) and matches(NAME, job_id)):
-            save_overflow_receipt(task, {
-                "task": task,
-                "plan": epoch,
-                "provider": policy["provider"],
-                "job_id": job_id,
-                "max_cost_eur": policy["max_cost_eur"],
-                "max_minutes": policy["max_minutes"],
-                "privacy_scope": policy["privacy_scope"],
-                "require_verified_cleanup": True,
-            })
-            return "overflow-handed-off"
-        return "overflow-ownership-needs-reconciliation"
-    if exists(receipt_path):
-        return "overflow-ownership-needs-reconciliation"
-    if result.returncode == 75:
-        for line in result.stderr.splitlines():
-            if re.fullmatch(r"overflow-refused:[a-z0-9-]+", line):
-                return line
-        return "overflow-refused:guard-deferred"
-    return f"overflow-refused:{result.returncode}:inspect-overflow-handoff"
+            or (reason == "fits" and record.get("tries", 0) <= len(RETRY) and now >= record.get("next", 0)))
 
 
 def spawn(row, epoch):
@@ -421,9 +303,9 @@ def run(plan, epoch):
                 rec = prior.setdefault(task, {})
                 if rec.get("observed") != reason or rec.get("revision") != current:
                     rec.update(observed=reason, revision=current, tries=0, next=0)
-                    if reason not in ("fits", "overflow"):
+                    if reason != "fits":
                         print(f"{task}: deferred:{reason}")
-                if reason not in ("fits", "overflow"):
+                if reason != "fits":
                     if reason in ("memory", "cpu", "disk") or reason.startswith("overflow-guard-unavailable:"):
                         if rec.get("bypasses", 0) >= MAX_BYPASSES:
                             print(f"{task}: reserved next fit; refit or explicitly reorder the plan if it cannot fit")
@@ -440,11 +322,11 @@ def run(plan, epoch):
                 rec.update(tries=tries, next=int(time.time()) + RETRY[min(tries - 1, len(RETRY) - 1)])
                 save(epoch, prior)
                 try:
-                    outcome = spawn(row, epoch) if reason == "fits" else overflow_handoff(row, plan, epoch)
+                    outcome = spawn(row, epoch)
                 except (Refusal, ValueError, OSError):
                     outcome = "attempt-unverified:reconcile-before-retry"
                 print(f"{task}: {outcome}")
-                if outcome in ("started", "overflow-handed-off"):
+                if outcome == "started":
                     starts += 1
                     for missed in skipped:
                         missed["bypasses"] = missed.get("bypasses", 0) + 1
