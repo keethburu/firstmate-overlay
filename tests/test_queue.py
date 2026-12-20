@@ -26,9 +26,28 @@ if name == 'fm-capacity.sh':
         print('overlay-lane:' + reason, file=sys.stderr)
         sys.exit(75)
 elif name == 'fm-afk-contract.sh':
-    if args[0] == 'mode': print('away')
+    if args[0] == 'mode': print(world.get('away_mode', 'away'))
+    elif args[0] == 'validate' and world.get('away_invalid'): sys.exit(1)
     elif args[0] == 'live-workers': print(world.get('live', 0))
     elif args[0] == 'field': print(world.get('spend', 10))
+elif name == 'fm-hetzner-overflow.sh':
+    cfg = world.get('overflow_adapter', {})
+    if args[0] == '--check-guards':
+        if cfg.get('check_fail'): sys.exit(1)
+        print(json.dumps(cfg.get('guards', {
+            'provider': 'hetzner', 'cost_cap': True, 'privacy': True,
+            'authorization': True, 'expiry': True, 'verified_cleanup': True})))
+    elif args[0] == '--handoff':
+        task = args[1]
+        with (root / 'overflow.log').open('a') as log: print(task, file=log)
+        if cfg.get('handoff_refuse'):
+            print('overflow-refused:' + cfg['handoff_refuse'], file=sys.stderr)
+            sys.exit(75)
+        if cfg.get('handoff_fail'):
+            sys.exit(1)
+        print(json.dumps({'status': 'handed-off', 'provider': 'hetzner', 'job_id': 'hz-' + task}))
+    else:
+        raise SystemExit('unexpected overflow fixture call')
 elif name == 'fm-progress-sweep.sh':
     print(world['ready'])
 elif name == 'fm-lease.sh':
@@ -98,7 +117,7 @@ class QueueTest(unittest.TestCase):
             (self.bin / cmd).symlink_to(stub.name)
         self.env = {'FM_HOME': str(self.home), 'FM_SUPERVISION_ACTOR': 'branch', 'PATH': os.defpath}
 
-    def approve(self, *rows, backend='tmux'):
+    def approve(self, *rows, backend='tmux', overflow_policy=None):
         tasks = []
         for task, cls in rows:
             brief = self.home / 'data' / task / 'brief.md'
@@ -106,7 +125,15 @@ class QueueTest(unittest.TestCase):
             brief.write_text('Fixture task\n')
             tasks.append(dict(id=task, repo='demo', kind='scout', **{'class': cls},
                               brief_sha256=sha(brief), overflow=(cls == 'heavy')))
-        self.plan.write_text(json.dumps(dict(version=1, backend=backend, away_sha256=sha(self.away), tasks=tasks)))
+        doc = dict(version=1, backend=backend, away_sha256=sha(self.away), tasks=tasks)
+        if overflow_policy is not None:
+            doc['overflow'] = overflow_policy
+        self.plan.write_text(json.dumps(doc))
+
+    def install_overflow_adapter(self):
+        adapter = self.bin / 'fm-hetzner-overflow.sh'
+        if not adapter.exists():
+            adapter.symlink_to('fixture.py')
 
     def inputs(self, ready, **kwargs):
         self.world.write_text(json.dumps(dict(capacity={}, ready='\n'.join(f'{task}\tscout\tdemo' for task in ready)) | kwargs))
@@ -219,6 +246,94 @@ class QueueTest(unittest.TestCase):
         self.call()
         self.assertEqual(self.log(), ['item'])
         self.assertEqual(self.log('resolve'), ['item'])
+
+    def test_stale_plan_falls_back_to_unknown_without_expected_plan(self):
+        self.approve(('item', 'light'))
+        self.inputs(['item'])
+        brief = str(self.home / 'data/item/brief.md')
+        self.assertEqual(self.call('class', 'item', 'demo', 'scout', brief), 'light\n')
+        self.assertEqual(self.call('render', 'item', 'demo', 'scout', brief, 'light'), 'Fixture task\n')
+
+        self.inputs(['item'], away_mode='attended')
+        self.assertEqual(self.call('class', 'item', 'demo', 'scout', brief), 'unknown\n')
+        self.call('render', 'item', 'demo', 'scout', brief, 'light', status=1)
+
+        self.inputs(['item'], away_invalid=True)
+        self.assertEqual(self.call('class', 'item', 'demo', 'scout', brief), 'unknown\n')
+        self.call('render', 'item', 'demo', 'scout', brief, 'light', status=1)
+
+        self.inputs(['item'])
+        self.away.write_text('stale away authority\n')
+        self.assertEqual(self.call('class', 'item', 'demo', 'scout', brief), 'unknown\n')
+        self.call('render', 'item', 'demo', 'scout', brief, 'light', status=1)
+
+        self.away.unlink()
+        self.assertEqual(self.call('class', 'item', 'demo', 'scout', brief), 'unknown\n')
+        self.call('render', 'item', 'demo', 'scout', brief, 'light', status=1)
+
+    def test_guarded_hetzner_overflow_handoff_and_no_duplicate_provisioning(self):
+        policy = {
+            'provider': 'hetzner',
+            'max_cost_eur': 2.5,
+            'max_minutes': 45,
+            'privacy_scope': 'public-only',
+            'require_verified_cleanup': True,
+        }
+        self.approve(('build', 'heavy'), overflow_policy=policy)
+        self.install_overflow_adapter()
+        self.inputs(['build'], capacity={'heavy': 'memory'})
+        self.assertEqual(self.wake(), 'orphan\tfleet\toverlay-queue-zero-progress\n')
+        report = self.call()
+        self.assertIn('build: overflow-handed-off', report)
+        self.assertEqual(self.log('overflow'), ['build'])
+        self.assertEqual(self.log(), [])
+        receipt = json.loads((self.home / 'state/build.overflow-handoff').read_text())
+        self.assertEqual(receipt['job_id'], 'hz-build')
+        self.assertEqual(receipt['provider'], 'hetzner')
+        self.assertTrue(receipt['require_verified_cleanup'])
+        self.assertEqual(self.wake(), '')
+        self.call()
+        self.assertEqual(self.log('overflow'), ['build'])
+
+    def test_overflow_refuses_missing_controls_or_host_safety_blocks(self):
+        policy = {
+            'provider': 'hetzner',
+            'max_cost_eur': 2.5,
+            'max_minutes': 45,
+            'privacy_scope': 'public-only',
+            'require_verified_cleanup': True,
+        }
+        self.approve(('build', 'heavy'), overflow_policy=policy)
+        self.install_overflow_adapter()
+        for missing in ('cost_cap', 'privacy', 'authorization', 'expiry', 'verified_cleanup'):
+            guards = {
+                'provider': 'hetzner', 'cost_cap': True, 'privacy': True,
+                'authorization': True, 'expiry': True, 'verified_cleanup': True,
+            }
+            guards[missing] = False
+            self.journal.unlink(missing_ok=True)
+            self.inputs(['build'], capacity={'heavy': 'memory'}, overflow_adapter={'guards': guards})
+            self.assertIn('deferred:overflow-guard-unavailable:memory', self.call())
+        self.assertEqual(self.log('overflow'), [])
+
+        self.journal.unlink(missing_ok=True)
+        self.inputs(['build'], capacity={'heavy': 'reserve'})
+        self.assertIn('deferred:reserve', self.call())
+        self.assertEqual(self.log('overflow'), [])
+
+        self.journal.unlink(missing_ok=True)
+        self.inputs(['build'], capacity={'heavy': 'memory'}, live=4, spend=4)
+        self.assertIn('deferred:away-spend-cap', self.call())
+        self.assertEqual(self.log('overflow'), [])
+
+        self.journal.unlink(missing_ok=True)
+        self.inputs(['build'], capacity={'heavy': 'memory'}, overflow_adapter={'handoff_refuse': 'cost-cap'})
+        self.assertIn('build: overflow-refused:cost-cap', self.call())
+        self.assertFalse((self.home / 'state/build.overflow-handoff').exists())
+
+        bad_policy = dict(policy, require_verified_cleanup=False)
+        self.approve(('bad', 'heavy'), overflow_policy=bad_policy)
+        self.call(status=1)
 
 
 if __name__ == '__main__':

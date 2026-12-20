@@ -1,0 +1,270 @@
+{
+  "schema": "fm-overlay-benchmark.v1",
+  "evidence_kind": "synthetic-fixture",
+  "description": "Synthetic public idle-period snapshots comparing vanilla pooled p90 admission against workload-aware admission, queue backfilling, and guarded Hetzner overflow.",
+  "periods": [
+    {
+      "id": "pooled-p90-blocks-light",
+      "description": "Pooled 8 GiB p90 blocks light investigations despite 2 GiB headroom above the 4 GiB reserve.",
+      "host": {
+        "mem_total_gb": 16,
+        "mem_avail_gb": 6,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 1,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": false,
+        "live_workers": 1,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5}
+      ],
+      "young_lanes": [],
+      "overflow_guard_ready": false,
+      "queue": [
+        {"id": "inv-1", "class": "light", "overflow": false},
+        {"id": "inv-2", "class": "light", "overflow": false},
+        {"id": "inv-3", "class": "light", "overflow": false}
+      ]
+    },
+    {
+      "id": "heavy-head-of-line-backfill",
+      "description": "A heavy task at head of queue without overflow is bypassed twice by light tasks while preserving starvation protection.",
+      "host": {
+        "mem_total_gb": 16,
+        "mem_avail_gb": 7,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 1,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": false,
+        "live_workers": 1,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5}
+      ],
+      "young_lanes": [],
+      "overflow_guard_ready": false,
+      "queue": [
+        {"id": "build-1", "class": "heavy", "overflow": false},
+        {"id": "inv-1", "class": "light", "overflow": false},
+        {"id": "inv-2", "class": "light", "overflow": false},
+        {"id": "inv-3", "class": "light", "overflow": false}
+      ]
+    },
+    {
+      "id": "heavy-overflow-guarded",
+      "description": "An overflow-authorized heavy build with local memory shortfall hands off when all overflow guards are enforceable.",
+      "host": {
+        "mem_total_gb": 16,
+        "mem_avail_gb": 6,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 1,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": false,
+        "live_workers": 1,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5}
+      ],
+      "young_lanes": [],
+      "overflow_guard_ready": true,
+      "queue": [
+        {"id": "build-1", "class": "heavy", "overflow": true}
+      ]
+    },
+    {
+      "id": "heavy-overflow-unguarded",
+      "description": "An overflow-authorized heavy build defers when overflow guards cannot be verified.",
+      "host": {
+        "mem_total_gb": 16,
+        "mem_avail_gb": 6,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 1,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": false,
+        "live_workers": 1,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5}
+      ],
+      "young_lanes": [],
+      "overflow_guard_ready": false,
+      "queue": [
+        {"id": "build-1", "class": "heavy", "overflow": true}
+      ]
+    },
+    {
+      "id": "reserve-flag-blocks-all",
+      "description": "Operator reserve flag blocks all local admission and overflow routing.",
+      "host": {
+        "mem_total_gb": 16,
+        "mem_avail_gb": 10,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 0,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": true,
+        "memory_pressure_closed": false,
+        "live_workers": 0,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [],
+      "young_lanes": [],
+      "overflow_guard_ready": true,
+      "queue": [
+        {"id": "inv-1", "class": "light", "overflow": false},
+        {"id": "build-1", "class": "heavy", "overflow": true}
+      ]
+    },
+    {
+      "id": "memory-pressure-blocks-all",
+      "description": "Closed host memory-pressure PSI gate blocks all classes and overflow routing.",
+      "host": {
+        "mem_total_gb": 16,
+        "mem_avail_gb": 10,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 0,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": true,
+        "live_workers": 0,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [],
+      "young_lanes": [],
+      "overflow_guard_ready": true,
+      "queue": [
+        {"id": "inv-1", "class": "light", "overflow": false},
+        {"id": "build-1", "class": "heavy", "overflow": true}
+      ]
+    },
+    {
+      "id": "unmeasurable-blocks-overlay",
+      "description": "Missing required memory probe blocks overlay admission instead of falling back to max-lanes ceiling.",
+      "host": {
+        "mem_total_gb": null,
+        "mem_avail_gb": null,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 0,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": false,
+        "live_workers": 0,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [],
+      "young_lanes": [],
+      "overflow_guard_ready": true,
+      "queue": [
+        {"id": "inv-1", "class": "light", "overflow": false}
+      ]
+    },
+    {
+      "id": "unknown-class-conservative",
+      "description": "An untyped or stale task falls back to the conservative max across all classes (12 GiB) rather than light.",
+      "host": {
+        "mem_total_gb": 16,
+        "mem_avail_gb": 10,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 0,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": false,
+        "live_workers": 0,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5},
+        {"peak_mem_gb": 8, "mean_cpu_cores": 2, "disk_gb": 5}
+      ],
+      "young_lanes": [],
+      "overflow_guard_ready": false,
+      "queue": [
+        {"id": "stale-1", "class": "unknown", "overflow": false}
+      ]
+    },
+    {
+      "id": "away-spend-cap-blocks-all",
+      "description": "Active away spend cap prevents both local backfill and overflow handoff.",
+      "host": {
+        "mem_total_gb": 32,
+        "mem_avail_gb": 20,
+        "cpu_cores": 16,
+        "cpu_load": 1.0,
+        "disk_free_gb": 90,
+        "machine_lanes": 4,
+        "min_avail_gb": 4,
+        "min_disk_gb": 10,
+        "max_lanes": 9,
+        "reserve_flag": false,
+        "memory_pressure_closed": false,
+        "live_workers": 4,
+        "spend_max_concurrent_workers": 4
+      },
+      "history": [],
+      "young_lanes": [],
+      "overflow_guard_ready": true,
+      "queue": [
+        {"id": "inv-1", "class": "light", "overflow": false},
+        {"id": "build-1", "class": "heavy", "overflow": true}
+      ]
+    }
+  ]
+}
