@@ -1,0 +1,78 @@
+--- a/bin/fm-progress-sweep.sh
++++ b/bin/fm-progress-sweep.sh
+@@ -105,4 +105,5 @@
+ case "$GRACE" in ''|*[!0-9]*) GRACE=600 ;; esac
+ ALL=0
++QUEUE_READY=0
+ 
+ usage() {
+@@ -113,4 +114,5 @@
+   case "$arg" in
+     --all) ALL=1 ;;
++    --queue-ready) QUEUE_READY=1 ;;
+     -h|--help) usage; exit 0 ;;
+     *) printf 'usage: %s [--all]\n' "$(basename "$0")" >&2; exit 2 ;;
+@@ -222,10 +224,14 @@
+ fm_backlog_backend_manual "$CONFIG" && exit 0
+ 
++if ! ready_out=$(tasks_axi ready 2>&1); then
++  printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
++  exit 1
++fi
++if [ "$QUEUE_READY" -eq 1 ]; then
++  printf '%s\n' "$ready_out" | listing_rows ready 1 | cut -f 1-3
++  exit
++fi
+ if ! inflight_out=$(tasks_axi list --state in_flight --fields blocked,held,hold_kind --limit 100000 2>&1); then
+   printf 'fm-progress-sweep: cannot read In-flight backlog rows: %s\n' "$(printf '%s\n' "$inflight_out" | sed -n '1p')" >&2
+-  exit 1
+-fi
+-if ! ready_out=$(tasks_axi ready 2>&1); then
+-  printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
+   exit 1
+ fi
+@@ -311,4 +317,11 @@
+ [ -n "$ready_rows" ] || exit 0
+ 
++if [ "$away" -eq 1 ] && { [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ]; }; then
++  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
++    FM_PROJECTS_OVERRIDE="$PROJECTS" "$SCRIPT_DIR/fm-overlay-queue.py" wake "$productive" <<< "$ready_rows"
++  overlay_rc=$?
++  [ "$overlay_rc" -eq 3 ] || exit "$overlay_rc"
++fi
++
+ away_full=0
+ if [ "$away" -eq 1 ]; then
+--- a/bin/fm-branch-prompt.sh
++++ b/bin/fm-branch-prompt.sh
+@@ -112,4 +112,8 @@
+ Attended, you cannot spawn: when your work unblocks a known authorized successor, hand it to MAIN as an action it needs to take, not a silent completion.
+ Away, consider every independent ready item that the current away words actually authorize; never launch a merely queued idea, unhold work, or interpret a queued row with an existing task record as a new launch.
++If the operator supplied config/overlay-queue.json, run bin/fm-overlay-queue.py run on these wakes and after a place is freed.
++For rows covered by a current plan, let that command own launch order, retries, and deferral; do not retry its refusals manually in the same posture.
++Exit 3 means no current plan and leaves ordinary intake unchanged.
++Treat an overlay-queue-zero-progress wake as lack of verified working evidence, not proof that any worker may be released.
+ Reconcile existing ownership first and follow the recovery playbook for a dead worker or missing record; a no-agent capacity hint alone does not release a place.
+ For each authorized successor, use normal intake, claim its task lease, and use `bin/fm-dispatch-resolve.sh` on the written brief and `bin/fm-spawn.sh` with the selected profile and the ordinary project and delivery gates.
+--- a/bin/fm-heavy-build.sh
++++ b/bin/fm-heavy-build.sh
+@@ -43,4 +43,19 @@
+ case "$lock" in */) usage_error ;; /*) ;; *) usage_error ;; esac
+ shift 2
++# Tracked workers must acquire a heavy lane before asking for a build slot.
++# Direct operator invocations still use the original build safety checks.
++if [ -n "${FM_HOME:-}" ] && [ -n "${FM_TASK_ID:-}" ]; then
++  overlay_config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/overlay-queue.json
++  if [ -e "$overlay_config" ] || [ -L "$overlay_config" ]; then
++    case "$FM_TASK_ID" in .*|*[!A-Za-z0-9._-]*) defer 'invalid task identity for workload admission' ;; esac
++    meta="${FM_STATE_OVERRIDE:-$FM_HOME/state}/$FM_TASK_ID.meta"
++    # shellcheck source=bin/fm-worker-occupancy-lib.sh
++    . "$(dirname "${BASH_SOURCE[0]}")/fm-worker-occupancy-lib.sh"
++    if [ ! -f "$meta" ] || [ -L "$meta" ] || [ "$(sed -n 's/^workload_class=//p' "$meta")" != heavy ] ||
++      fm_worker_inactive "$meta"; then
++      defer 'heavy build requires verified saved-work readmission as heavy; no in-place class upgrade'
++    fi
++  fi
++fi
+ if [ "$scoped" = 0 ]; then
+   if [ "$(uname -s)" != Linux ] || ! command -v systemd-run >/dev/null || ! command -v flock >/dev/null; then

@@ -30,17 +30,35 @@ class StageTest(unittest.TestCase):
             def git(*args):
                 subprocess.run(["git", "-C", source, *args], env=env, stdout=subprocess.DEVNULL, check=True)
 
+            def head():
+                return subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], env=env, text=True).strip()
+
             git("init", "-qb", "main")
             git("add", "bin/probe")
             git("commit", "-qm", "fixture")
+            legacy = head()
+            git("commit", "--allow-empty", "-qm", "unchanged legacy inputs")
+            same_legacy_inputs = head()
+            path.write_text("upstream\n")
+            git("commit", "-qam", "upstream")
+            upstream = head()
+            (source / "other-file").write_text("replacement only\n")
+            git("add", "other-file")
+            git("commit", "-qm", "unqualified lookalike")
+            git("replace", upstream, head())
             path.write_text("uncommitted\n")
             (source / "not-tracked").touch()
             for cmd in ("stage.py", "fm-overlay-queue.py"):
                 shutil.copy2(ROOT / "bin" / cmd, overlay / "bin" / cmd)
             (overlay / "patches/base-files.json").write_text(json.dumps({
                 "bin/probe": hashlib.sha256(original.encode()).hexdigest()}))
+            (overlay / "patches/upstream.json").write_text(json.dumps({
+                "revision": upstream, "files": {"bin/probe": hashlib.sha256(b"upstream\n").hexdigest()}}))
             (overlay / "patches/scheduling.patch").write_text(
-                "--- a/bin/probe\n+++ b/bin/probe\n@@ -1 +1 @@\n-vanilla\n+overlay\n")
+                "--- /dev/null\n+++ b/bin/common\n@@ -0,0 +1 @@\n+common\n")
+            for version, before in (("legacy", "vanilla"), ("upstream", "upstream")):
+                (overlay / f"patches/{version}.patch").write_text(
+                    f"--- a/bin/probe\n+++ b/bin/probe\n@@ -1 +1 @@\n-{before}\n+overlay\n")
 
             def stage(name, *args, status=0):
                 # A nested destination must not be interpreted as a patch in
@@ -51,18 +69,39 @@ class StageTest(unittest.TestCase):
                 self.assertEqual(result.returncode, status, result.stderr.decode())
                 return dest
 
-            candidate = stage("candidate")
-            self.assertEqual((candidate / "bin/probe").read_text(), "overlay\n")
-            self.assertTrue((candidate / "bin/fm-overlay-queue.py").is_file())
-            control = stage("control", "--vanilla")
-            self.assertEqual((control / "bin/probe").read_text(), original)
-            self.assertFalse((control / "not-tracked").exists())
-            self.assertEqual(path.read_text(), "uncommitted\n")
-            stage("candidate", status=1)
-            self.assertEqual((candidate / "bin/probe").read_text(), "overlay\n")
+            for name, revision, before in (
+                ("legacy", legacy, original),
+                ("same-legacy-inputs", same_legacy_inputs, original),
+                ("upstream", upstream, "upstream\n"),
+            ):
+                candidate = stage(name, "--rev", revision)
+                self.assertEqual((candidate / "bin/probe").read_text(), "overlay\n")
+                self.assertEqual((candidate / "bin/common").read_text(), "common\n")
+                self.assertTrue((candidate / "bin/fm-overlay-queue.py").is_file())
+                control = stage(f"{name}-control", "--rev", revision, "--vanilla")
+                self.assertEqual((control / "bin/probe").read_text(), before)
+                self.assertFalse((control / "bin/common").exists())
+                self.assertFalse((control / "not-tracked").exists())
+                self.assertFalse((candidate / "other-file").exists())
+                self.assertFalse((control / "other-file").exists())
+                self.assertEqual(path.read_text(), "uncommitted\n")
+                stage(name, "--rev", revision, status=1)
+                self.assertEqual((candidate / "bin/probe").read_text(), "overlay\n")
+            self.assertFalse(stage("lookalike", status=1).exists())
+            self.assertEqual((stage("lookalike-control", "--vanilla") / "bin/probe").read_text(), "upstream\n")
             git("add", "bin/probe")
             git("commit", "-qm", "unsupported")
             self.assertFalse(stage("unsupported", status=1).exists())
+
+            pin = overlay / "patches/upstream.json"
+            pin.write_text(json.dumps({"revision": upstream, "files": {"bin/probe": "0" * 64}}))
+            self.assertFalse(stage("wrong-fingerprint", "--rev", upstream, status=1).exists())
+            pin.write_text(json.dumps({"revision": upstream, "files": {
+                "bin/probe": hashlib.sha256(b"upstream\n").hexdigest()}}))
+            (overlay / "patches/upstream.patch").write_text(
+                "--- a/bin/probe\n+++ b/bin/probe\n@@ -1 +1 @@\n-unverified\n+overlay\n")
+            self.assertFalse(stage("wrong-patch", "--rev", upstream, status=1).exists())
+            self.assertEqual(list(source.glob(".fm-overlay-*")), [])
 
 
 if __name__ == "__main__":

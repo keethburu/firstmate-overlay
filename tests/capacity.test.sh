@@ -49,7 +49,12 @@ for task in first second; do
 done
 check 75 'overlay-lane:memory' 'two starting reservations consume all available headroom' "$candidate/fm-capacity.sh" --spawn-gate light
 printf 'saved_inactive_at=42\n' >> "$home/state/second.meta"
-check 0 '' 'verified saved worker does not spend the startup budget' "$candidate/fm-capacity.sh" --spawn-gate light
+if [[ -f $baseline/fm-worker-occupancy-lib.sh ]]; then
+  check 0 '' 'verified saved worker does not spend the startup budget' "$candidate/fm-capacity.sh" --spawn-gate light
+else
+  check 75 'overlay-lane:memory' 'a base without saved-work admission still counts that worker' "$candidate/fm-capacity.sh" --spawn-gate light
+  rm -f -- "$home/state/second.meta"
+fi
 : > "$home/reserve"
 check 75 'overlay-lane:reserve' 'reserve flag defeats every class' "$candidate/fm-capacity.sh" --spawn-gate light
 rm -f -- "$home/reserve" "$fixture/proc/meminfo"
@@ -66,9 +71,13 @@ for _ in 1 2; do
 done
 "$candidate/fm-capacity.sh" --publish > /dev/null
 check 0 '' 'third clean publish recovers admission' "$candidate/fm-capacity.sh" --spawn-gate light
-check 75 'heavy build requires verified saved-work readmission' 'light worker cannot escalate in place' \
-  env FM_TASK_ID=first "$candidate/fm-heavy-build.sh" "$home/state/lock" -- false
-[[ ! -e $home/state/lock ]]
+if [[ -x $baseline/fm-heavy-build.sh ]]; then
+  check 75 'heavy build requires verified saved-work readmission' 'light worker cannot escalate in place' \
+    env FM_TASK_ID=first "$candidate/fm-heavy-build.sh" "$home/state/lock" -- false
+  [[ ! -e $home/state/lock ]]
+else
+  [[ ! -e $candidate/fm-heavy-build.sh ]]
+fi
 rm -f -- "$home/state/first.meta" "$home/state/second.meta" "$home/state/lane-capacity.json"
 cp "$home/state/lane-footprint.json" "$fixture/original-ledger"
 jq '.history += [range(5)|{class:"light",peak_mem_gb:3,mean_cpu_cores:0.1,disk_gb:0.2}]' \
@@ -77,3 +86,5 @@ check 75 'a lane needs 3 GB' 'measured class peaks can raise the light floor' "$
 mv "$fixture/original-ledger" "$home/state/lane-footprint.json"
 rm -f -- "$home/config/overlay-queue.json"
 check 75 'a lane needs 8 GB' 'opt-out restores the pooled gate' "$candidate/fm-capacity.sh" --spawn-gate
+[[ $("$baseline/fm-capacity.sh") = "$("$candidate/fm-capacity.sh")" ]]
+printf 'PASS: pooled opt-out reports agree with the base\n'
