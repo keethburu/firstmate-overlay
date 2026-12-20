@@ -54,17 +54,17 @@
          mem_gb: null, peak_mem_gb: 0, mem_sum_gb: 0, cpu_cores: null, peak_cpu_cores: 0, cpu_sum: 0, cpu_n: 0,
          peak_procs: 0, quiet_since: null, noagent_since: null, disk_gb: null, disk_epoch: null, pids: {}})
 -        + {harness: $l.harness, kind: $l.kind}
-+        + {harness: $l.harness, kind: $l.kind, class: $l.class}
++        + {harness: $l.harness, kind: $l.kind} + (if $overlay then {class: $l.class} else {} end)
          + (if $disk_sample.id == $l.id then {disk_gb: $disk_sample.gb, disk_epoch: $now} else {} end))}
 -      else {key: $l.id, value: {harness: $l.harness, kind: $l.kind,
-+      else {key: $l.id, value: {harness: $l.harness, kind: $l.kind, class: $l.class,
++      else {key: $l.id, value: (if $overlay then {class: $l.class} else {} end) + {harness: $l.harness, kind: $l.kind,
          first_seen: ($p.first_seen // $now), last_seen: $now, samples: (($p.samples // 0) + 1),
          procs: ($procs | length), peak_procs: ([($procs | length), ($p.peak_procs // 0)] | max),
 @@ -768,5 +788,5 @@
  | [ ($pl.lanes // {}) | to_entries[] | select(.key as $k | $ll | has($k) | not) | .value
      | select((.samples // 0) >= 2 and (.peak_procs // 0) > 0)
 -    | {harness, kind, peak_mem_gb, mean_mem_gb: ((.mem_sum_gb // 0) / .samples | r2),
-+    | {harness, kind, class, peak_mem_gb, mean_mem_gb: ((.mem_sum_gb // 0) / .samples | r2),
++    | (if $overlay then {class} else {} end) + {harness, kind, peak_mem_gb, mean_mem_gb: ((.mem_sum_gb // 0) / .samples | r2),
         mean_cpu_cores: (if (.cpu_n // 0) > 0 then (.cpu_sum / .cpu_n | r2) else null end), disk_gb,
         lifetime_s: ((.last_seen // $now) - (.first_seen // $now)), ended_epoch: $now} ] as $ended
 @@ -779,22 +799,40 @@
@@ -195,13 +195,13 @@
 +      "$SCRIPT_DIR/fm-overlay-queue.py" backend "$BACKEND" || exit 1
    fi
    fm_backend_validate_spawn "$BACKEND" || exit 1
-@@ -4531,4 +4541,21 @@
- # lane-admission lock in the local root home, held until publication so two
- # spawns cannot take the same open lane. A deferral leaves work queued or saved.
+@@ -4526,4 +4536,21 @@
+   fi
+ fi
 +OVERLAY_WORKLOAD=
 +OVERLAY_ADMIT=0
 +if [ "$KIND" != secondmate ] && { [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ] || [ -n "${FM_OVERLAY_PLAN:-}" ]; }; then
-+  if [ "$RELAUNCH" -eq 1 ] && [ "$RELAUNCH_INACTIVE_ADMISSION" != 1 ]; then
++  if [ "$RELAUNCH" -eq 1 ] && [ "${RELAUNCH_INACTIVE_ADMISSION:-0}" != 1 ]; then
 +    # An active replacement is not re-admitted; it cannot upgrade its class.
 +    OVERLAY_WORKLOAD=$(fm_meta_get "$RELAUNCH_META" workload_class)
 +    case "$OVERLAY_WORKLOAD" in light|coding|heavy) ;; *) OVERLAY_WORKLOAD=unknown ;; esac
@@ -215,8 +215,8 @@
 +    fi
 +  fi
 +fi
- if { { [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; } || [ "$RELAUNCH_INACTIVE_ADMISSION" = 1 ]; } &&
-   [ -e "$CONFIG/lane-capacity" ] &&
+ # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and
+ # --spawn-gate exits 0 unless config/lane-capacity declares admit-spawns). A
 @@ -4546,6 +4573,16 @@
    SPAWN_LANE_ADMISSION_LOCK_HELD=1
    SPAWN_LANE_RC=0
@@ -249,7 +249,7 @@
      fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
 +      if [ "$OVERLAY_WORKLOAD" = light ] || [ "$OVERLAY_WORKLOAD" = coding ]; then
 +        printf '\nWorkload reservation: %s. Do not start heavy builds under this reservation.\n' "$OVERLAY_WORKLOAD" &&
-+          printf 'Stop before increasing demand and request verified saved-work readmission or an authorized bounded remote job.\n'
++          printf 'Stop before increasing demand and request separately authorized heavy admission.\n'
 +      fi &&
        printf '\n' &&
        cat "$SOURCE_BRIEF" &&
@@ -266,87 +266,18 @@
 +  fi
    if [ "$RELAUNCH" -ne 1 ] && [ "$spawn_preflight_actor" = branch ] && fm_lease_away_relocated; then
      if [ "$BACKLOG_ROW_STATE" != "queued no no" ]; then
-@@ -7722,4 +7775,5 @@
+@@ -7668,6 +7721,7 @@
+ SPAWN_META_PATH=$SPAWN_META_TMP
+ preserve_relaunch_meta() {
+-  awk -F= '
++  awk -F= -v workload="$OVERLAY_WORKLOAD" '
+     BEGIN {
++      if (workload != "") owned["workload_class"] = 1
+       split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+       for (i in keys) owned[keys[i]] = 1
+@@ -7722,4 +7776,5 @@
    [ -z "${BUSY_GEN:-}" ] || echo "busy_gen=$BUSY_GEN"
    echo "spawn_gen=$SPAWN_GEN"
 +  [ -z "$OVERLAY_WORKLOAD" ] || echo "workload_class=$OVERLAY_WORKLOAD"
    # Default-off writes no traceparent= line.
    # backend= is written only for a non-default (non-tmux) backend, so the
---- a/bin/fm-progress-sweep.sh
-+++ b/bin/fm-progress-sweep.sh
-@@ -105,4 +105,5 @@
- case "$GRACE" in ''|*[!0-9]*) GRACE=600 ;; esac
- ALL=0
-+QUEUE_READY=0
- 
- usage() {
-@@ -113,4 +114,5 @@
-   case "$arg" in
-     --all) ALL=1 ;;
-+    --queue-ready) QUEUE_READY=1 ;;
-     -h|--help) usage; exit 0 ;;
-     *) printf 'usage: %s [--all]\n' "$(basename "$0")" >&2; exit 2 ;;
-@@ -222,10 +224,14 @@
- fm_backlog_backend_manual "$CONFIG" && exit 0
- 
-+if ! ready_out=$(tasks_axi ready 2>&1); then
-+  printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
-+  exit 1
-+fi
-+if [ "$QUEUE_READY" -eq 1 ]; then
-+  printf '%s\n' "$ready_out" | listing_rows ready 1 | cut -f 1-3
-+  exit
-+fi
- if ! inflight_out=$(tasks_axi list --state in_flight --fields blocked,held,hold_kind --limit 100000 2>&1); then
-   printf 'fm-progress-sweep: cannot read In-flight backlog rows: %s\n' "$(printf '%s\n' "$inflight_out" | sed -n '1p')" >&2
--  exit 1
--fi
--if ! ready_out=$(tasks_axi ready 2>&1); then
--  printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
-   exit 1
- fi
-@@ -311,4 +317,11 @@
- [ -n "$ready_rows" ] || exit 0
- 
-+if [ "$away" -eq 1 ] && { [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ]; }; then
-+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-+    FM_PROJECTS_OVERRIDE="$PROJECTS" "$SCRIPT_DIR/fm-overlay-queue.py" wake "$productive" <<< "$ready_rows"
-+  overlay_rc=$?
-+  [ "$overlay_rc" -eq 3 ] || exit "$overlay_rc"
-+fi
-+
- away_full=0
- if [ "$away" -eq 1 ]; then
---- a/bin/fm-branch-prompt.sh
-+++ b/bin/fm-branch-prompt.sh
-@@ -112,4 +112,8 @@
- Attended, you cannot spawn: when your work unblocks a known authorized successor, hand it to MAIN as an action it needs to take, not a silent completion.
- Away, consider every independent ready item that the current away words actually authorize; never launch a merely queued idea, unhold work, or interpret a queued row with an existing task record as a new launch.
-+If the operator supplied config/overlay-queue.json, run bin/fm-overlay-queue.py run on these wakes and after a place is freed.
-+For rows covered by a current plan, let that command own launch order, retries, and deferral; do not retry its refusals manually in the same posture.
-+Exit 3 means no current plan and leaves ordinary intake unchanged.
-+Treat an overlay-queue-zero-progress wake as lack of verified working evidence, not proof that any worker may be released.
- Reconcile existing ownership first and follow the recovery playbook for a dead worker or missing record; a no-agent capacity hint alone does not release a place.
- For each authorized successor, use normal intake, claim its task lease, and use `bin/fm-dispatch-resolve.sh` on the written brief and `bin/fm-spawn.sh` with the selected profile and the ordinary project and delivery gates.
---- a/bin/fm-heavy-build.sh
-+++ b/bin/fm-heavy-build.sh
-@@ -43,4 +43,19 @@
- case "$lock" in */) usage_error ;; /*) ;; *) usage_error ;; esac
- shift 2
-+# Tracked workers must acquire a heavy lane before asking for a build slot.
-+# Direct operator invocations still use the original build safety checks.
-+if [ -n "${FM_HOME:-}" ] && [ -n "${FM_TASK_ID:-}" ]; then
-+  overlay_config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/overlay-queue.json
-+  if [ -e "$overlay_config" ] || [ -L "$overlay_config" ]; then
-+    case "$FM_TASK_ID" in .*|*[!A-Za-z0-9._-]*) defer 'invalid task identity for workload admission' ;; esac
-+    meta="${FM_STATE_OVERRIDE:-$FM_HOME/state}/$FM_TASK_ID.meta"
-+    # shellcheck source=bin/fm-worker-occupancy-lib.sh
-+    . "$(dirname "${BASH_SOURCE[0]}")/fm-worker-occupancy-lib.sh"
-+    if [ ! -f "$meta" ] || [ -L "$meta" ] || [ "$(sed -n 's/^workload_class=//p' "$meta")" != heavy ] ||
-+      fm_worker_inactive "$meta"; then
-+      defer 'heavy build requires verified saved-work readmission as heavy; no in-place class upgrade'
-+    fi
-+  fi
-+fi
- if [ "$scoped" = 0 ]; then
-   if [ "$(uname -s)" != Linux ] || ! command -v systemd-run >/dev/null || ! command -v flock >/dev/null; then

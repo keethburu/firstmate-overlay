@@ -11,7 +11,12 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GIT_ENV = {"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+GIT_ENV = {
+    "PATH": os.environ.get("PATH", os.defpath),
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_NO_REPLACE_OBJECTS": "1",
+}
 
 
 def git(source, *args):
@@ -23,7 +28,15 @@ def stage(source, rev, dest, vanilla):
         raise ValueError("use an absolute source and a new absolute destination")
     commit = git(source, "rev-parse", "--verify", "--end-of-options", rev + "^{commit}").decode().strip()
     if not vanilla:
-        pins = json.loads((ROOT / "patches/base-files.json").read_bytes())
+        patches = ROOT / "patches"
+        upstream = json.loads((patches / "upstream.json").read_bytes())
+        if commit == upstream["revision"]:
+            pins = upstream["files"]
+            variant = "upstream"
+        else:
+            # Keep accepting bases that match the original full fingerprint set.
+            pins = json.loads((patches / "base-files.json").read_bytes())
+            variant = "legacy"
         for path, digest in pins.items():
             try:
                 compatible = hashlib.sha256(git(source, "show", f"{commit}:{path}")).hexdigest() == digest
@@ -41,12 +54,13 @@ def stage(source, rev, dest, vanilla):
             archive.seek(0)
             subprocess.run(["tar", "-xf", "-", "-C", export], stdin=archive, check=True)
         if not vanilla:
-            patch = ROOT / "patches/scheduling.patch"
             # Clear inherited repository redirection: git apply must act only
-            # on this export, even when called from a Git hook.
+            # on this export, even when called from a Git hook. A failed layer
+            # discards the temporary export without publishing a destination.
             env = dict(GIT_ENV, GIT_CEILING_DIRECTORIES=str(export.parent))
-            for opts in (["--check"], []):
-                subprocess.run(["git", "apply", *opts, patch], env=env, cwd=export, check=True)
+            for patch in (patches / "scheduling.patch", patches / f"{variant}.patch"):
+                for opts in (["--check"], []):
+                    subprocess.run(["git", "apply", *opts, patch], env=env, cwd=export, check=True)
             shutil.copy2(ROOT / "bin/fm-overlay-queue.py", export / "bin/fm-overlay-queue.py")
         # Reserve the exact destination; never overwrite another directory.
         dest.mkdir(mode=0o700)

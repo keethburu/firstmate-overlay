@@ -1,0 +1,104 @@
+--- a/bin/fm-progress-sweep.sh
++++ b/bin/fm-progress-sweep.sh
+@@ -86,5 +86,6 @@
+ # config/backlog-backend selects manual editing, has no structured rows.
+ #
+-# Usage: fm-progress-sweep.sh [--all]
++# Usage: fm-progress-sweep.sh [--all|--queue-ready]
++# --queue-ready prints only the dispatchable id, kind and repo columns.
+ # Output: one TAB-separated line per row, `orphan<TAB><id><TAB><reason>`; with
+ # --all, progressing rows are also printed as `progressing<TAB><id><TAB><reason>`.
+@@ -104,4 +105,5 @@
+ case "$GRACE" in ''|*[!0-9]*) GRACE=600 ;; esac
+ ALL=0
++QUEUE_READY=0
+ 
+ usage() {
+@@ -112,6 +114,7 @@
+   case "$arg" in
+     --all) ALL=1 ;;
++    --queue-ready) QUEUE_READY=1 ;;
+     -h|--help) usage; exit 0 ;;
+-    *) printf 'usage: %s [--all]\n' "$(basename "$0")" >&2; exit 2 ;;
++    *) printf 'usage: %s [--all|--queue-ready]\n' "$(basename "$0")" >&2; exit 2 ;;
+   esac
+ done
+@@ -214,6 +217,19 @@
+ }
+ 
++read_ready() {
++  if ! ready_out=$(tasks_axi ready 2>&1); then
++    printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
++    return 1
++  fi
++}
++
+ [ -d "$DATA" ] || exit 0
+ fm_backlog_backend_manual "$CONFIG" && exit 0
++
++if [ "$QUEUE_READY" -eq 1 ]; then
++  read_ready || exit 1
++  printf '%s\n' "$ready_out" | listing_rows ready 1 | cut -f 1-3
++  exit
++fi
+ 
+ if ! inflight_out=$(tasks_axi list --state in_flight --fields blocked,held,hold_kind --limit 100000 2>&1); then
+@@ -221,10 +237,11 @@
+   exit 1
+ fi
+-if ! ready_out=$(tasks_axi ready 2>&1); then
+-  printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
+-  exit 1
+-fi
++read_ready || exit 1
+ 
+ # --- In flight ----------------------------------------------------------------
++overlay_queue=0 productive=0
++if [ -f "$STATE/.afk-contract" ] && { [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ]; }; then
++  overlay_queue=1
++fi
+ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
+   [ -n "$id" ] || continue
+@@ -243,7 +260,12 @@
+   if status_is_captain_held "$wait_line"; then emit progressing "$id" captain-held; continue; fi
+   if status_is_paused "$wait_line"; then emit progressing "$id" paused; continue; fi
++  verb=
++  if [ "$overlay_queue" -eq 1 ] && [ "$productive" -eq 0 ] && [ -f "$meta" ]; then
++    verb=$(crew_state_verb "$id")
++    [ "$verb" != working ] || productive=1
++  fi
+   if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then emit progressing "$id" grace; continue; fi
+   if [ ! -f "$meta" ]; then emit orphan "$id" no-task-record; continue; fi
+-  verb=$(crew_state_verb "$id")
++  [ -n "$verb" ] || verb=$(crew_state_verb "$id")
+   case "$verb" in
+     working) emit progressing "$id" working; continue ;;
+@@ -292,4 +314,14 @@
+ 
+ # --- Queued and dispatchable now ------------------------------------------------
++if [ "$overlay_queue" -eq 1 ]; then
++  ready_rows=$(printf '%s\n' "$ready_out" | listing_rows ready 1)
++  if [ -n "$ready_rows" ]; then
++    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
++      FM_PROJECTS_OVERRIDE="$PROJECTS" "$SCRIPT_DIR/fm-overlay-queue.py" wake "$productive" <<< "$ready_rows"
++    overlay_rc=$?
++    [ "$overlay_rc" -eq 3 ] || exit "$overlay_rc"
++  fi
++fi
++
+ away_full=0
+ if [ -f "$STATE/.afk-contract" ] \
+--- a/bin/fm-branch-prompt.sh
++++ b/bin/fm-branch-prompt.sh
+@@ -195,3 +195,11 @@
+ A mirrored captain sentence authorizes nothing new once the record exists; only the record's words and the standing rules do.
+ 
++# Workload scheduling overlay
++
++Away only: if the operator supplied `config/overlay-queue.json`, run `bin/fm-overlay-queue.py run` on progress-orphan and handoff wakes and after a place is freed.
++For rows covered by a current plan, let the queue own launch order, retries, and deferral; do not retry its refusals manually in the same posture.
++Exit 3 means no current plan and leaves ordinary intake unchanged.
++Treat an `overlay-queue-zero-progress` wake as lack of verified working evidence, not proof that any worker may be released.
++All of the posture, authorization and ownership limits above still apply.
++
+ # Discipline
