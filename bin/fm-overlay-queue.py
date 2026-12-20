@@ -251,7 +251,9 @@ def spawn(row, epoch):
         return "route-unavailable"
     resolution = json.loads(read(brief(row).with_name("dispatch-resolution.json")))
     profile = resolution.get("profile") if isinstance(resolution, dict) else None
-    if not isinstance(profile, dict) or resolution.get("task") != task or resolution.get("status") != "clear":
+    if (not isinstance(profile, dict) or resolution.get("task") != task or resolution.get("status") != "clear"
+            or resolution.get("project") not in (None, row["repo"])
+            or resolution.get("brief_sha256") not in (None, row["brief_sha256"])):
         return "route-not-clear"
     # The plan authorizes the effective runtime; it never overrides selection.
     args = [task, project]

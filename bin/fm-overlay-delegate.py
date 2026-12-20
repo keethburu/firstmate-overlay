@@ -44,10 +44,11 @@ def exists(path):
     return path.exists() or path.is_symlink()
 
 
-def read(path, limit=LIMIT, private=False):
+def read(path, limit=LIMIT, private=False, mode_mask=None):
+    mask = (0o077 if private else 0o022) if mode_mask is None else mode_mask
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
         info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & mask:
             raise Refusal("unsafe-file")
         raw = file.read(limit + 1)
     if len(raw) > limit:
@@ -292,6 +293,61 @@ def handoff(record, reason="existing-delegation-record"):
     return HANDLED
 
 
+def verify_clear_dispatch(task, project):
+    if not exists(CONFIG / "crew-dispatch.json"):
+        raise Refusal("ordinary-dispatch-not-clear")
+    directory = DATA / task
+    safe_dir(DATA)
+    safe_dir(directory)
+    resolution_path = directory / "dispatch-resolution.json"
+    if not exists(resolution_path):
+        raise Refusal("ordinary-dispatch-not-clear")
+    try:
+        resolution = obj(read(resolution_path, mode_mask=0o002))
+    except (OSError, ValueError, Refusal):
+        raise Refusal("ordinary-dispatch-not-clear") from None
+    profile = resolution.get("profile")
+    if (resolution.get("task") != task or resolution.get("status") != "clear"
+            or not isinstance(profile, dict)):
+        raise Refusal("ordinary-dispatch-not-clear")
+    if "project" in resolution and resolution["project"] is not None and resolution["project"] != project:
+        raise Refusal("ordinary-dispatch-not-clear")
+    if "brief_sha256" in resolution and resolution["brief_sha256"] is not None:
+        try:
+            brief_sha = sha(read(directory / "brief.md", limit=1 << 20))
+        except (OSError, Refusal):
+            raise Refusal("ordinary-dispatch-not-clear") from None
+        if resolution["brief_sha256"] != brief_sha:
+            raise Refusal("ordinary-dispatch-not-clear")
+    expected = {}
+    for field in ("harness", "model", "effort", "account", "hermes_profile"):
+        value = profile.get(field)
+        if value is not None:
+            if not isinstance(value, str) or not value or not value.isprintable() or value.startswith("-"):
+                raise Refusal("ordinary-dispatch-not-clear")
+            expected[field] = value
+    if "harness" not in expected:
+        raise Refusal("ordinary-dispatch-not-clear")
+    cli_harness = os.environ.get("FM_OVERLAY_CLI_HARNESS", "")
+    effective_harness = os.environ.get("FM_OVERLAY_EFFECTIVE_HARNESS", "")
+    if (cli_harness or effective_harness) != expected["harness"]:
+        raise Refusal("dispatch-profile-mismatch")
+    explicit_pin = False
+    for field in ("model", "effort", "account", "hermes_profile"):
+        key = field.upper()
+        flag_set = os.environ.get(f"FM_OVERLAY_CLI_{key}_SET", "0")
+        if flag_set not in ("0", "1"):
+            raise Refusal("dispatch-profile-mismatch")
+        cli_value = os.environ.get(f"FM_OVERLAY_CLI_{key}", "")
+        expected_value = expected.get(field)
+        if expected_value is not None:
+            if flag_set != "1" or cli_value != expected_value:
+                raise Refusal("dispatch-profile-mismatch")
+        elif flag_set == "1":
+            explicit_pin = True
+    return "override" if explicit_pin else "auto"
+
+
 def standalone(args):
     approval, _, record = request_paths(args.task, "standalone")
     if exists(record):
@@ -300,7 +356,10 @@ def standalone(args):
         return 0
     if not exists(approval):
         raise Refusal("approval-disappeared")
-    if args.route != "auto":
+    if args.route == "clear-dispatch":
+        if verify_clear_dispatch(args.task, args.project) == "override":
+            return 0
+    elif args.route != "auto" or exists(CONFIG / "crew-dispatch.json"):
         raise Refusal("ordinary-dispatch-not-clear")
     if args.workload not in ("light", "unknown", "") or any(
             exists(STATE / f"{args.task}.{suffix}") for suffix in ("meta", "overflow-handoff", "backlog-close")):
@@ -320,7 +379,7 @@ def main():
     admit = cmds.add_parser("admit", help="internal: called under the guarded scout spawn transaction")
     for arg in ("task", "project", "workload"):
         admit.add_argument(arg)
-    admit.add_argument("route", choices=("auto", "override", "approval-unresolved"))
+    admit.add_argument("route", choices=("auto", "clear-dispatch", "override", "approval-unresolved"))
     sub = cmds.add_parser("subtask-admitted", help="internal: use fm-overlay-delegate.sh subtask")
     for arg in ("task", "project", "request", "generation"):
         sub.add_argument(arg)

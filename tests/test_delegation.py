@@ -134,9 +134,9 @@ class BoundaryTest(Fixture, unittest.TestCase):
         self.install(self.bin / 'fm-progress-sweep.sh', '#!/bin/sh\n[ "$1" = --queue-ready ] || exit 9\n'
                      'test -f "$FM_HOME/ready" && exec cat "$FM_HOME/ready"\n')
 
-    def admit(self, task='test-scout', status=76, route='auto'):
+    def admit(self, task='test-scout', status=76, route='auto', **env):
         return self.cmd('python3', '-I', self.cli, 'admit', task, 'demo', 'light', route, status=status,
-                        FM_OVERLAY_DELEGATE_ADMISSION='standalone')
+                        FM_OVERLAY_DELEGATE_ADMISSION='standalone', **env)
 
     def ready(self, task='test-scout'):
         (self.home / 'ready').write_text(f'{task}\tscout\tdemo\n')
@@ -241,6 +241,118 @@ class BoundaryTest(Fixture, unittest.TestCase):
         self.admit()
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.report(record)['status'], 'pending')
+
+    def test_clear_dispatch_profile_verification_and_pins(self):
+        _, _, record = self.approve()
+        self.ready()
+        brief = record.parent / 'brief.md'
+        (self.home / 'config/crew-dispatch.json').write_text('{}')
+        route = record.parent / 'dispatch-resolution.json'
+        full_profile = {'harness': 'pi', 'model': 'fixture-sol', 'effort': 'low',
+                        'account': 'acct-a', 'hermes_profile': 'prof-a'}
+        route.write_text(json.dumps(dict(task='test-scout', project='demo', status='clear',
+                                         brief_sha256=sha(brief), profile=full_profile)))
+        full_env = dict(
+            FM_OVERLAY_CLI_HARNESS='pi', FM_OVERLAY_EFFECTIVE_HARNESS='pi',
+            FM_OVERLAY_CLI_MODEL_SET='1', FM_OVERLAY_CLI_MODEL='fixture-sol',
+            FM_OVERLAY_CLI_EFFORT_SET='1', FM_OVERLAY_CLI_EFFORT='low',
+            FM_OVERLAY_CLI_ACCOUNT_SET='1', FM_OVERLAY_CLI_ACCOUNT='acct-a',
+            FM_OVERLAY_CLI_HERMES_PROFILE_SET='1', FM_OVERLAY_CLI_HERMES_PROFILE='prof-a',
+        )
+        self.assertIn('ordinary-dispatch-not-clear', self.admit(status=1, route='auto').stderr)
+        for override_env in (
+            dict(FM_OVERLAY_CLI_ACCOUNT='acct-b'),
+            dict(FM_OVERLAY_CLI_ACCOUNT_SET='0', FM_OVERLAY_CLI_ACCOUNT=''),
+            dict(FM_OVERLAY_CLI_HERMES_PROFILE='prof-b'),
+            dict(FM_OVERLAY_CLI_HERMES_PROFILE_SET='0', FM_OVERLAY_CLI_HERMES_PROFILE=''),
+            dict(FM_OVERLAY_CLI_HARNESS='codex'),
+        ):
+            out = self.admit(status=1, route='clear-dispatch', **(full_env | override_env))
+            self.assertIn('dispatch-profile-mismatch', out.stderr)
+        route.write_text(json.dumps(dict(task='test-scout', project='demo', status='clear',
+                                         brief_sha256='0' * 64, profile=full_profile)))
+        self.assertIn('ordinary-dispatch-not-clear',
+                      self.admit(status=1, route='clear-dispatch', **full_env).stderr)
+        route.write_text(json.dumps(dict(task='test-scout', project='other', status='clear',
+                                         profile=full_profile)))
+        self.assertIn('ordinary-dispatch-not-clear',
+                      self.admit(status=1, route='clear-dispatch', **full_env).stderr)
+        real_route = self.home / 'real-resolution.json'
+        real_route.write_text(json.dumps(dict(task='test-scout', status='clear', profile=full_profile)))
+        route.unlink()
+        route.symlink_to(real_route)
+        self.assertIn('ordinary-dispatch-not-clear',
+                      self.admit(status=1, route='clear-dispatch', **full_env).stderr)
+        route.unlink()
+        # Explicit operator pins on unconstrained fields override delegation without losing required constraints.
+        route.write_text(json.dumps(dict(task='test-scout', status='clear',
+                                         profile={'harness': 'pi', 'model': 'fixture-sol'})))
+        base_env = dict(FM_OVERLAY_CLI_HARNESS='pi', FM_OVERLAY_EFFECTIVE_HARNESS='pi',
+                        FM_OVERLAY_CLI_MODEL_SET='1', FM_OVERLAY_CLI_MODEL='fixture-sol')
+        self.admit(status=0, route='clear-dispatch',
+                   **(base_env | dict(FM_OVERLAY_CLI_ACCOUNT_SET='1', FM_OVERLAY_CLI_ACCOUNT='pinned-acct')))
+        self.admit(status=0, route='clear-dispatch',
+                   **(base_env | dict(FM_OVERLAY_CLI_HERMES_PROFILE_SET='1', FM_OVERLAY_CLI_HERMES_PROFILE='pinned-prof')))
+        route.write_text(json.dumps(dict(task='test-scout', status='clear',
+                                         profile={'harness': 'pi', 'account': 'acct-a'})))
+        self.assertIn('dispatch-profile-mismatch', self.admit(
+            status=1, route='clear-dispatch',
+            FM_OVERLAY_CLI_HARNESS='pi', FM_OVERLAY_EFFECTIVE_HARNESS='pi',
+            FM_OVERLAY_CLI_HERMES_PROFILE_SET='1', FM_OVERLAY_CLI_HERMES_PROFILE='pinned-prof').stderr)
+        self.assertFalse(record.exists())
+        self.assertEqual(self.calls(), [])
+        # Exact match including account and hermes_profile delegates.
+        route.write_text(json.dumps(dict(task='test-scout', project='demo', status='clear',
+                                         brief_sha256=sha(brief), profile=full_profile)))
+        self.admit(status=76, route='clear-dispatch', **full_env)
+        self.assertEqual(self.report(record)['status'], 'ok')
+        self.assertEqual(self.calls(), ['investigate'])
+
+    def test_subtask_lane_gate_without_and_with_queue_plan(self):
+        shutil.copy2(ROOT / 'bin/fm-overlay-delegate.sh', self.bin / 'fm-overlay-delegate.sh')
+        self.install(self.bin / 'fm-gate-refuse-lib.sh', 'fm_refuse_if_gate_agent() { :; }\n')
+        self.install(self.bin / 'fm-wake-lib.sh',
+                     'fm_lock_try_acquire() { :; }\nfm_lock_release() { :; }\n'
+                     'fm_meta_get() { sed -n "s/^$2=//p" "$1"; }\n')
+        self.install(self.bin / 'fm-tasks-axi-lib.sh', ':;\n')
+        self.install(self.bin / 'fm-backlog-transition-lib.sh',
+                     'fm_backlog_directory_present() { [ -d "$1" ]; }\n'
+                     'fm_backlog_record_present() { [ -f "$1" ]; }\n'
+                     'fm_backlog_row_probe() { FM_BACKLOG_ROW_STATE="in_flight no no"; }\n')
+        self.install(self.bin / 'fm-lease-lib.sh',
+                     'fm_lease_actor() { echo main; }\nfm_lease_away_relocated() { return 1; }\n'
+                     'fm_lease_forbid_branch() { :; }\nfm_lease_guard() { :; }\n'
+                     'fm_lease_guard_release() { :; }\n')
+        self.install(self.bin / 'fm-backend.sh', 'fm_firstmate_root_home() { echo "$FM_HOME"; }\n')
+        self.install(self.bin / 'fm-capacity.sh', '''#!/usr/bin/env bash
+set -eu
+if [ "${1:-}" = --spawn-gate-enabled ]; then exit 0; fi
+printf '%s\\n' "$*" >> "$FM_HOME/capacity-args"
+if [ "$#" -gt 1 ] && [ ! -e "$FM_CONFIG_OVERRIDE/overlay-queue.json" ] && [ ! -L "$FM_CONFIG_OVERRIDE/overlay-queue.json" ]; then
+  echo 'error: workload policy is not enabled' >&2
+  exit 2
+fi
+[ ! -e "$FM_HOME/capacity-deny" ] || exit 75
+exit 0
+''')
+        (self.home / 'config/lane-capacity').write_text('auto\nadmit-spawns\n')
+        (self.home / 'state/parent-ship.meta').write_text(
+            f'kind=ship\nproject={self.home / "projects/demo"}\nspawn_gen=synthetic-generation\n')
+        _, _, first_record = self.approve('parent-ship', request='no-plan', intent='compare')
+        (self.home / 'capacity-deny').touch()
+        out = self.cmd(self.bin / 'fm-overlay-delegate.sh', 'subtask', 'parent-ship', 'no-plan', status=1)
+        self.assertIn('lane-deferred', out.stderr)
+        self.assertFalse(first_record.exists())
+        (self.home / 'capacity-deny').unlink()
+        self.cmd(self.bin / 'fm-overlay-delegate.sh', 'subtask', 'parent-ship', 'no-plan')
+        self.assertEqual(self.report(first_record)['status'], 'ok')
+        _, _, second_record = self.approve('parent-ship', request='with-plan', intent='compare')
+        (self.home / 'config/overlay-queue.json').write_text('{}')
+        self.cmd(self.bin / 'fm-overlay-delegate.sh', 'subtask', 'parent-ship', 'with-plan')
+        self.assertEqual(self.report(second_record)['status'], 'ok')
+        self.assertEqual((self.home / 'capacity-args').read_text().splitlines(),
+                         ['--spawn-gate', '--spawn-gate', '--spawn-gate light'])
+        self.assertEqual(self.calls(), ['compare', 'compare'])
 
 
 @unittest.skipUnless(EXPORT, 'set FM_OVERLAY_TEST_EXPORT to a qualified staged overlay')
@@ -350,7 +462,14 @@ print('200', end='')
         self.assertEqual(self.calls(), [])
         self.assertFalse(record.exists())
         (self.home / 'config/lane-capacity').unlink()
-        self.cmd(*args, status=76)
+        route.write_text(json.dumps(dict(task='test-scout', status='clear', profile={
+            'harness': 'pi', 'model': 'fixture-sol', 'account': 'acct-a', 'hermes_profile': 'prof-a'})))
+        for bad_args in (args, args + ('--account', 'acct-b', '--hermes-profile', 'prof-a')):
+            err = self.cmd(*bad_args, status=1).stderr
+            self.assertTrue('dispatch-profile-mismatch' in err or 'do not match the clear dispatch selection' in err, err)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(record.exists())
+        self.cmd(*args, '--account', 'acct-a', '--hermes-profile', 'prof-a', status=76)
         self.assertEqual(self.calls(), ['investigate'])
 
     def test_staged_ship_cannot_use_scout_grant_to_bypass_delivery(self):
@@ -374,7 +493,24 @@ print('200', end='')
         active = stale.replace('stale-generation', 'synthetic-generation')
         meta.write_text(active)
         self.cmd(self.delegate, 'subtask', 'parent-ship', 'bounded-review', status=1, FM_TASK_ID='parent-ship')
-        self.cmd(self.delegate, 'subtask', 'parent-ship', 'bounded-review')
+        proc, sysroot = self.home / 'proc', self.home / 'sys'
+        proc.mkdir()
+        sysroot.mkdir()
+        (proc / 'meminfo').write_text('MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n')
+        (proc / 'loadavg').write_text('0.5 0.5 0.5 1/100 1\n')
+        self.install(self.fakebin / 'uname', '#!/bin/sh\necho Linux\n')
+        self.install(self.fakebin / 'getconf', '#!/bin/sh\necho 16\n')
+        self.install(self.fakebin / 'df', '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                     'echo "fixture 100000000 100000 90000000 1% /"\n')
+        reserve = self.home / 'capacity-reserve'
+        reserve.touch()
+        (self.home / 'config/lane-capacity').write_text(f'auto\nadmit-spawns\nmax-lanes 9\nreserve-flag {reserve}\n')
+        cap_env = dict(FM_PROC_ROOT_OVERRIDE=str(proc), FM_SYS_ROOT_OVERRIDE=str(sysroot))
+        self.assertIn('lane-deferred', self.cmd(self.delegate, 'subtask', 'parent-ship', 'bounded-review',
+                                                status=1, **cap_env).stderr)
+        self.assertFalse(record.exists())
+        reserve.unlink()
+        self.cmd(self.delegate, 'subtask', 'parent-ship', 'bounded-review', **cap_env)
         self.assertEqual(self.report(record)['status'], 'ok')
         self.assertEqual(self.calls(), ['compare'])
         self.assertEqual(meta.read_text(), active)

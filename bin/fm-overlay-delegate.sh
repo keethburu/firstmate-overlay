@@ -92,7 +92,11 @@ if [ -e "$CONFIG/lane-capacity" ] || [ -L "$CONFIG/lane-capacity" ]; then
     lock="$root/state/.lane-admission.lock"
     fm_lock_try_acquire "$lock" || refuse lane-busy
     lane_lock=$lock
-    FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$BIN/fm-capacity.sh" --spawn-gate light </dev/null || refuse lane-deferred
+    if [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ]; then
+      FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$BIN/fm-capacity.sh" --spawn-gate light </dev/null || refuse lane-deferred
+    else
+      FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$BIN/fm-capacity.sh" --spawn-gate </dev/null || refuse lane-deferred
+    fi
   else
     rc=$?
     [ "$rc" -eq 1 ] || refuse lane-policy-unverified
