@@ -1,0 +1,47 @@
+--- a/bin/fm-spawn.sh
++++ b/bin/fm-spawn.sh
+@@ -5229,5 +5229,33 @@
+   exit 1
+ fi
+ 
++# A bounded scout returns evidence to supervision, not a worker/endpoint.
++# This is deliberately after the ordinary route, ownership and capacity gates.
++if [ "$RELAUNCH" = 0 ] && [ "$KIND" = scout ] &&
++  { [ -e "$DATA/$ID/delegate-standalone.approval.json" ] || [ -L "$DATA/$ID/delegate-standalone.approval.json" ] ||
++    [ -e "$DATA/$ID/delegate-standalone.result.json" ] || [ -L "$DATA/$ID/delegate-standalone.result.json" ]; }; then
++  overlay_route=auto
++  if [ -n "$DISPATCH_OVERRIDE" ] || [ "$RAW_LAUNCH" = 1 ] || [ "$BACKEND_SET" = 1 ] ||
++    [ "$ACCOUNT_SET" = 1 ] || [ "$HERMES_PROFILE_SET" = 1 ] || [ "$BASE_BRANCH_SET" = 1 ]; then
++    overlay_route=override
++  elif [ -e "$CONFIG/crew-dispatch.json" ] || [ -L "$CONFIG/crew-dispatch.json" ]; then
++    if [ "${dispatch_status:-}" != clear ]; then
++      overlay_route=approval-unresolved
++    fi
++  elif [ -n "$ARG3" ] || [ "$MODEL_SET" = 1 ] || [ "$EFFORT_SET" = 1 ]; then
++    overlay_route=override
++  fi
++  if [ "$overlay_route" != override ] || [ -e "$DATA/$ID/delegate-standalone.result.json" ] ||
++    [ -L "$DATA/$ID/delegate-standalone.result.json" ]; then
++    overlay_rc=0
++    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG \
++      FM_OVERLAY_DELEGATE_ADMISSION=standalone "$SCRIPT_DIR/fm-overlay-delegate.sh" standalone-admitted \
++      "$ID" "${PROJ_ABS##*/}" "${OVERLAY_WORKLOAD:-}" "$overlay_route" </dev/null || overlay_rc=$?
++    # 76 means evidence exists (including refusal or uncertain completion). No
++    # regular spawn or retry is implied by any nonzero outcome from this route.
++    [ "$overlay_rc" -eq 0 ] || exit "$overlay_rc"
++  fi
++fi
++
+ # Lease outside the terminal so the slot survives loss of its processes.
+ spawn_lease_task_slot() {
+--- a/bin/fm-progress-sweep.sh
++++ b/bin/fm-progress-sweep.sh
+@@ -362,3 +362,8 @@
+ while IFS=$'\t' read -r id kind repo _title; do
+   [ -n "$id" ] || continue
++  if [ "$kind" = scout ] && { [ -e "$DATA/$id/delegate-standalone.result.json" ] ||
++    [ -L "$DATA/$id/delegate-standalone.result.json" ]; }; then
++    emit progressing "$id" bounded-delegation-awaiting-review
++    continue
++  fi
+   [ "$kind" != secondmate ] || continue

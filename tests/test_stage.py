@@ -48,7 +48,7 @@ class StageTest(unittest.TestCase):
             git("replace", upstream, head())
             path.write_text("uncommitted\n")
             (source / "not-tracked").touch()
-            for cmd in ("stage.py", "fm-overlay-queue.py"):
+            for cmd in ("stage.py", "fm-overlay-queue.py", "fm-overlay-delegate.py", "fm-overlay-delegate.sh"):
                 shutil.copy2(ROOT / "bin" / cmd, overlay / "bin" / cmd)
             (overlay / "patches/base-files.json").write_text(json.dumps({
                 "bin/probe": hashlib.sha256(original.encode()).hexdigest()}))
@@ -56,6 +56,8 @@ class StageTest(unittest.TestCase):
                 "revision": upstream, "files": {"bin/probe": hashlib.sha256(b"upstream\n").hexdigest()}}))
             (overlay / "patches/scheduling.patch").write_text(
                 "--- /dev/null\n+++ b/bin/common\n@@ -0,0 +1 @@\n+common\n")
+            (overlay / "patches/delegation.patch").write_text(
+                "--- a/bin/common\n+++ b/bin/common\n@@ -1 +1 @@\n-common\n+layered\n")
             for version, before in (("legacy", "vanilla"), ("upstream", "upstream")):
                 (overlay / f"patches/{version}.patch").write_text(
                     f"--- a/bin/probe\n+++ b/bin/probe\n@@ -1 +1 @@\n-{before}\n+overlay\n")
@@ -76,11 +78,13 @@ class StageTest(unittest.TestCase):
             ):
                 candidate = stage(name, "--rev", revision)
                 self.assertEqual((candidate / "bin/probe").read_text(), "overlay\n")
-                self.assertEqual((candidate / "bin/common").read_text(), "common\n")
+                self.assertEqual((candidate / "bin/common").read_text(), "layered\n")
                 self.assertTrue((candidate / "bin/fm-overlay-queue.py").is_file())
+                self.assertTrue(os.access(candidate / "bin/fm-overlay-delegate.sh", os.X_OK))
                 control = stage(f"{name}-control", "--rev", revision, "--vanilla")
                 self.assertEqual((control / "bin/probe").read_text(), before)
                 self.assertFalse((control / "bin/common").exists())
+                self.assertFalse((control / "bin/fm-overlay-delegate.sh").exists())
                 self.assertFalse((control / "not-tracked").exists())
                 self.assertFalse((candidate / "other-file").exists())
                 self.assertFalse((control / "other-file").exists())

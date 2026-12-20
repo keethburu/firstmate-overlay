@@ -116,6 +116,10 @@ def brief(row):
     return DATA / row["id"] / "brief.md"
 
 
+def delegated(row):
+    return row["kind"] == "scout" and exists(brief(row).with_name("delegate-standalone.result.json"))
+
+
 def approved_bytes(row, path):
     if path != brief(row) or path.parent.is_symlink():
         return None
@@ -166,7 +170,8 @@ def observations(plan, ready):
     for row in plan["tasks"]:
         task = row["id"]
         if (key(row) not in ready or exists(STATE / f"{task}.meta")
-                or exists(STATE / f"{task}.backlog-close") or exists(STATE / f"{task}.overflow-handoff")):
+                or exists(STATE / f"{task}.backlog-close") or exists(STATE / f"{task}.overflow-handoff")
+                or delegated(row)):
             continue
         cls = row["class"]
         if approved_bytes(row, brief(row)) is None:
@@ -266,6 +271,8 @@ def spawn(row, epoch):
         return "started"
     if exists(STATE / f"{task}.meta"):
         return "ownership-needs-reconciliation"
+    if result.returncode == 76 and delegated(row):
+        return "delegation-recorded:review-private-evidence"
     if result.returncode == 75:
         return "guard-deferred:recheck-project-lane-or-spawn-lock"
     if "overlay queue: configured runtime does not match the authorized queue backend" in result.stderr.splitlines():
@@ -326,7 +333,7 @@ def run(plan, epoch):
                 except (Refusal, ValueError, OSError):
                     outcome = "attempt-unverified:reconcile-before-retry"
                 print(f"{task}: {outcome}")
-                if outcome == "started":
+                if outcome in ("started", "delegation-recorded:review-private-evidence"):
                     starts += 1
                     for missed in skipped:
                         missed["bypasses"] = missed.get("bypasses", 0) + 1
