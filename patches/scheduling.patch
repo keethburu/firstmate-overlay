@@ -1,0 +1,352 @@
+--- a/bin/fm-capacity.sh
++++ b/bin/fm-capacity.sh
+@@ -263,5 +263,20 @@
+   *) echo "usage: fm-capacity.sh [--json|--publish|--admit|--spawn-gate|--spawn-gate-enabled|--help]" >&2; exit 2 ;;
+ esac
+-[ "$#" -le 1 ] || { echo "usage: fm-capacity.sh [--json|--publish|--admit|--spawn-gate|--spawn-gate-enabled|--help]" >&2; exit 2; }
++# This local policy is opt-in. Reports and publishes advertise the cheapest
++# class; an untyped admission asks for the conservative unknown cost.
++overlay=false
++workload=unknown
++if [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ]; then
++  overlay=true
++  case "$mode" in publish|report) workload=light ;; esac
++fi
++if [ "$#" -gt 1 ]; then
++  [ "$overlay" = true ] || { echo 'error: workload policy is not enabled' >&2; exit 2; }
++  case "${1:-}:${2:-}:$#" in
++    --spawn-gate:light:2|--spawn-gate:coding:2|--spawn-gate:heavy:2|--spawn-gate:unknown:2|\
++    --json:light:2|--json:coding:2|--json:heavy:2|--json:unknown:2) workload=$2 ;;
++    *) echo 'error: invalid workload admission request' >&2; exit 2 ;;
++  esac
++fi
+ 
+ is_uint() {
+@@ -662,5 +677,5 @@
+ # auto_lane_rows <home-index> <state-dir>: one lane-table row per task record.
+ auto_lane_rows() {
+-  local idx=$1 dir=$2 meta id wt harness kind pr spawn line verb at until sf
++  local idx=$1 dir=$2 meta id wt harness kind pr spawn line verb at until sf class
+   for meta in "$dir"/*.meta; do
+     [ -f "$meta" ] || continue
+@@ -686,6 +701,11 @@
+       fi
+     fi
+-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$(tsv_field "$id")" "$(tsv_field "$wt")" \
+-      "$(tsv_field "$harness")" "$(tsv_field "$kind")" "$pr" "$spawn" "$verb" "$at" "$until"
++    class=unknown
++    if [ "$overlay" = true ]; then
++      class=$(sed -n 's/^workload_class=//p' "$meta" 2>/dev/null)
++      case "$class" in light|coding|heavy) ;; *) class=unknown ;; esac
++    fi
++    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$(tsv_field "$id")" "$(tsv_field "$wt")" \
++      "$(tsv_field "$harness")" "$(tsv_field "$kind")" "$pr" "$spawn" "$verb" "$at" "$until" "$class"
+   done
+ }
+@@ -724,5 +744,5 @@
+   elif . >= 60 then "\(. / 60 | floor)m" else "\(. | floor)s" end;
+ ($lanes_tsv | rows | map({home: (.[0] | tonumber), id: .[1], key: "\(.[0]):\(.[1])", harness: (.[3] // ""),
+-  kind: (.[4] // ""), pr: (.[5] == "1"), spawn: (.[6] | num), verb: (.[7] // ""), at: (.[8] | num), until: (.[9] | num)})) as $lanes
++  kind: (.[4] // ""), pr: (.[5] == "1"), spawn: (.[6] | num), verb: (.[7] // ""), at: (.[8] | num), until: (.[9] | num), class: .[10]})) as $lanes
+ | ($attr_tsv | rows | map({key: .[0], pid: .[1], mem_kb: ((.[2] | num) // 0), cpu_s: ((.[3] | num) // 0)})) as $attr
+ | ($disks_tsv | rows | map({label: .[0], free_gb: (.[1] | num)}) | map(select(.free_gb != null))) as $disks
+@@ -750,7 +770,7 @@
+         mem_gb: null, peak_mem_gb: 0, mem_sum_gb: 0, cpu_cores: null, peak_cpu_cores: 0, cpu_sum: 0, cpu_n: 0,
+         peak_procs: 0, quiet_since: null, noagent_since: null, disk_gb: null, disk_epoch: null, pids: {}})
+-        + {harness: $l.harness, kind: $l.kind}
++        + {harness: $l.harness, kind: $l.kind, class: $l.class}
+         + (if $disk_sample.id == $l.id then {disk_gb: $disk_sample.gb, disk_epoch: $now} else {} end))}
+-      else {key: $l.id, value: {harness: $l.harness, kind: $l.kind,
++      else {key: $l.id, value: {harness: $l.harness, kind: $l.kind, class: $l.class,
+         first_seen: ($p.first_seen // $now), last_seen: $now, samples: (($p.samples // 0) + 1),
+         procs: ($procs | length), peak_procs: ([($procs | length), ($p.peak_procs // 0)] | max),
+@@ -768,5 +788,5 @@
+ | [ ($pl.lanes // {}) | to_entries[] | select(.key as $k | $ll | has($k) | not) | .value
+     | select((.samples // 0) >= 2 and (.peak_procs // 0) > 0)
+-    | {harness, kind, peak_mem_gb, mean_mem_gb: ((.mem_sum_gb // 0) / .samples | r2),
++    | {harness, kind, class, peak_mem_gb, mean_mem_gb: ((.mem_sum_gb // 0) / .samples | r2),
+        mean_cpu_cores: (if (.cpu_n // 0) > 0 then (.cpu_sum / .cpu_n | r2) else null end), disk_gb,
+        lifetime_s: ((.last_seen // $now) - (.first_seen // $now)), ended_epoch: $now} ] as $ended
+@@ -779,22 +799,40 @@
+    disk_gb: (if ($hd | length) >= 5 then ([($hd | p90), 0.5] | max) else 3 end),
+    source: (if ($hm | length) >= 5 then "learned" else "default" end),
+-   samples: ($hm | length)} as $fp
++   samples: ($hm | length)} as $pooled
++| def estimate($floor; $xs): if ($xs | length) >= 5 then ([$floor, ($xs | p90)] | max) else $floor end;
++  def typed_cost($class; $floor):
++    [$history[] | select(.class == $class)] as $samples
++    | {mem_gb: estimate($floor[0]; $samples | map(.peak_mem_gb) | nn),
++       cpu_cores: estimate($floor[1]; $samples | map(.mean_cpu_cores) | nn),
++       disk_gb: estimate($floor[2]; $samples | map(.disk_gb) | nn),
++       source: "workload", samples: ($samples | length)};
++  (if $overlay then {light: typed_cost("light"; [1, 0.5, 1]), coding: typed_cost("coding"; [4, 1, 3]),
++     heavy: typed_cost("heavy"; [12, 3, 6])} else {} end) as $typed
++| ([$pooled, $typed[]]) as $all_costs
++| (if $overlay then $pooled + {mem_gb: ($all_costs | map(.mem_gb) | max),
++      cpu_cores: ($all_costs | map(.cpu_cores) | max), disk_gb: ($all_costs | map(.disk_gb) | max), source: "conservative"}
++   else $pooled end) as $unknown
++| def cost($class): $typed[$class] // $unknown;
++  cost($workload) as $fp
+ | ($lanes | length) as $mlanes
+-| ([ $lanes[] | select(.spawn != null and ($now - .spawn) >= 0 and ($now - .spawn) < $young_s) ] | length) as $young
++| [ $lanes[] | select(if .spawn == null or .spawn > $now then $overlay else ($now - .spawn) < $young_s end)
++     | cost(.class // "unknown") ] as $reservations
++| ($reservations | length) as $young
+ | ($avail != null) as $measurable
+ | (if $cfg.min_avail != null then $cfg.min_avail elif $total != null then ([$total * 0.10, 2] | max) else 2 end) as $min_avail
+-| (if $avail == null then null else (($avail - $min_avail - $young * $fp.mem_gb) / $fp.mem_gb | floor) end) as $mem_open
++| (if $avail == null then null else (($avail - $min_avail - ($reservations | map(.mem_gb) | add // 0)) / $fp.mem_gb | floor) end) as $mem_open
+ | ([$load1, $vit.load5] | nn | max) as $loadavg
+ | (if $vit.wsl and $h != null and $h.cpu_pct != null and $cores != null
+    then ([$loadavg, ($h.cpu_pct / 100 * $cores)] | nn | max) else $loadavg end) as $cpu_load
+ | (if $cores == null or $cpu_load == null then null
+-   else (($cores * 0.85 - $cpu_load - $young * $fp.cpu_cores) / $fp.cpu_cores | floor) end) as $cpu_open
++   else (($cores * 0.85 - $cpu_load - ($reservations | map(.cpu_cores) | add // 0)) / $fp.cpu_cores | floor) end) as $cpu_open
+ | ($cfg.min_disk // 10) as $min_disk
+-| ($disks | map(. + {open: ((.free_gb - $min_disk - $young * $fp.disk_gb) / $fp.disk_gb | floor)})) as $dopen
++| ($disks | map(. + {open: ((.free_gb - $min_disk - ($reservations | map(.disk_gb) | add // 0)) / $fp.disk_gb | floor)})) as $dopen
+ | (if ($dopen | length) == 0 then null else ($dopen | min_by(.open)) end) as $dbind
+ | (if $cfg.max_lanes != null then $cfg.max_lanes - $mlanes else null end) as $ceil_open
+ | {memory: $mem_open, cpu: $cpu_open, disk: $dbind.open, ceiling: $ceil_open} as $by
+-| (if $measurable then ($by | to_entries | map(select(.value != null)) | if length == 0 then null else min_by(.value) end)
+-   elif $ceil_open != null then {key: "ceiling", value: $ceil_open} else null end) as $bind
++| (if $overlay and ($mem_open == null or $cpu_open == null or $dbind == null) then null
++   elif $measurable then ($by | to_entries | map(select(.value != null)) | if length == 0 then null else min_by(.value) end)
++   elif $ceil_open != null and ($overlay | not) then {key: "ceiling", value: $ceil_open} else null end) as $bind
+ | (if $bind == null then 0 else ([$bind.value, 0] | max) end) as $raw
+ | ($pd.verdict.free_lanes // null) as $prev_free
+@@ -813,5 +851,6 @@
+         clear_count: 0, what: $what}
+       elif $g.state == "closed" then
+-        (if $clear then ($g.clear_count // 0) + 1 else 0 end) as $n
++        (if $overlay and $grow == 0 then ($g.clear_count // 0)
++         elif $clear then ($g.clear_count // 0) + 1 else 0 end) as $n
+         | if $n >= $reopen then {name: $name, state: "open", since_epoch: $now, clear_count: 0, what: $what}
+           else {name: $name, state: "closed", since_epoch: $g.since_epoch, clear_count: $n, what: $what} end
+@@ -849,8 +888,9 @@
+ | [ $gates[] | select(.state == "closed") ] as $closed
+ | ($closed | map("\(.name): \(.what)" + (if .clear_count > 0 then " (clearing \(.clear_count) of \($reopen))" else "" end))) as $gate_reasons
+-| (if $measurable or ($closed | length) > 0 then [] elif $bind == null then ["memory unmeasurable: no memory probe, and no max-lanes ceiling to fall back on"]
++| (if $overlay and $bind == null then ["unmeasurable: missing required memory, CPU or disk reading"]
++   elif $measurable or ($closed | length) > 0 then [] elif $bind == null then ["memory unmeasurable: no memory probe, and no max-lanes ceiling to fall back on"]
+    else ["memory unmeasurable: admitting up to the static max-lanes ceiling only"] end) as $unmeasured_reasons
+ | (($closed | length) == 0 and $open == 0 and $raw > 0) as $damped_out
+-| (if ($closed | length) > 0 or $open > 0 or ($measurable | not) then []
++| (if ($closed | length) > 0 or $open > 0 or ($measurable | not) or $bind == null then []
+    elif $damped_out then ["damped: \($since_publish) lanes started since the last publish against a published budget of \($prev_free)"]
+    else [ (if $bind.key == "memory" then "memory: \($avail | n2) GB available, \($min_avail | r2) GB kept, \($young) starting, a lane needs \($fp.mem_gb) GB"
+@@ -947,4 +987,13 @@
+     fi
+   fi
++  if [ "$overlay" = true ] && [ "$have_states" -eq 0 ]; then
++    free_lanes=0 reason=auto-unavailable
++    reasons="${reasons}auto: cannot verify machine-wide lane reservations
++"
++    pub_reasons="${pub_reasons}auto: cannot verify machine-wide lane reservations
++"
++    rm -rf "$tmp"
++    return 0
++  fi
+   if [ "$have_states" -eq 1 ]; then
+     n_states=${#FM_LOCAL_FIRSTMATE_STATES[@]}
+@@ -1058,4 +1107,5 @@
+     --argjson prev_ledger "$prev_ledger" --argjson prev_doc "$prev_doc" --argjson disk_sample "$disk_sample" \
+     --argjson cfg "$cfg" --argjson vit "$vit" --argjson young_s "$YOUNG_S" --argjson reopen "$GATE_REOPEN_SAMPLES" \
++    --argjson overlay "$overlay" --arg workload "$workload" \
+     --argjson grow "$( [ "$mode" = publish ] && echo 2 || echo 0)" \
+     --argjson cores "$( [ "$cores" = unknown ] && echo null || echo "$cores")" \
+@@ -1174,4 +1224,5 @@
+   fi
+   [ "$admit" = true ] && exit 0
++  [ "$overlay" != true ] || printf 'overlay-lane:%s\n' "$reason" >&2
+   echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $(printf '%s' "$reasons" | paste -sd ';' - | sed 's/;/; /g')" >&2
+   exit 75
+@@ -1195,5 +1246,5 @@
+         elif . >= 60 then "\(. / 60 | floor)m" else "\(. | floor)s" end;
+       "Lanes: \($lanes) running here, \(.budget.machine_lanes) on this machine; auto budget \(.budget.lanes) (\(.budget.open) open, bound by \(.budget.binding)\(if .budget.damped then ", growth damped" else "" end)).",
+-      "Per lane: \(.footprint.mem_gb | gb), \(.footprint.cpu_cores) core, \(.footprint.disk_gb | gb) disk (\(if .footprint.source == "learned" then "learned from \(.footprint.samples) lanes" else "default until 5 lanes are measured" end)).",
++      "Per lane: \(.footprint.mem_gb | gb), \(.footprint.cpu_cores) core, \(.footprint.disk_gb | gb) disk (\(if .footprint.source == "learned" then "learned from \(.footprint.samples) lanes" elif .footprint.source == "workload" then "light workload estimate" else "default until 5 lanes are measured" end)).",
+       (.gates | map(select(.state == "closed") | .name) | if length > 0 then "Gates closed: \(join(", "))." else empty end),
+       (.reclaim | if length > 0 then
+--- a/bin/fm-spawn.sh
++++ b/bin/fm-spawn.sh
+@@ -1783,4 +1783,5 @@
+ SPAWN_CONTROL_PARENT=0
+ SPAWN_META_TMP=
++OVERLAY_BRIEF_TMP=
+ SPAWN_META_LOCK=
+ SPAWN_META_LOCK_HELD=0
+@@ -1852,4 +1853,5 @@
+ spawn_abort_cleanup() {
+   local status=$?
++  if [ -n "$OVERLAY_BRIEF_TMP" ]; then rm -f -- "$OVERLAY_BRIEF_TMP" || true; fi
+   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
+     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
+@@ -2488,4 +2490,12 @@
+     fm_backend_resolve
+     BACKEND=$FM_BACKEND_RESOLVED
++  fi
++  if [ -n "${FM_OVERLAY_PLAN:-}" ]; then
++    if [ "$BACKEND_SET" -eq 1 ] || [ "$(fm_lease_actor)" != branch ] || ! fm_lease_away_relocated; then
++      echo 'error: overlay automatic starts require normal backend resolution in the current away posture' >&2
++      exit 1
++    fi
++    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
++      "$SCRIPT_DIR/fm-overlay-queue.py" backend "$BACKEND" || exit 1
+   fi
+   fm_backend_validate_spawn "$BACKEND" || exit 1
+@@ -4531,4 +4541,21 @@
+ # lane-admission lock in the local root home, held until publication so two
+ # spawns cannot take the same open lane. A deferral leaves work queued or saved.
++OVERLAY_WORKLOAD=
++OVERLAY_ADMIT=0
++if [ "$KIND" != secondmate ] && { [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ] || [ -n "${FM_OVERLAY_PLAN:-}" ]; }; then
++  if [ "$RELAUNCH" -eq 1 ] && [ "$RELAUNCH_INACTIVE_ADMISSION" != 1 ]; then
++    # An active replacement is not re-admitted; it cannot upgrade its class.
++    OVERLAY_WORKLOAD=$(fm_meta_get "$RELAUNCH_META" workload_class)
++    case "$OVERLAY_WORKLOAD" in light|coding|heavy) ;; *) OVERLAY_WORKLOAD=unknown ;; esac
++  else
++    OVERLAY_ADMIT=1
++    if [ "$(head -n 1 "$CONFIG/lane-capacity" 2>/dev/null)" != auto ] ||
++      ! FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
++        "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null; then
++      echo 'error: workload scheduling requires auto lane-capacity with admit-spawns' >&2
++      exit 1
++    fi
++  fi
++fi
+ if { { [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; } || [ "$RELAUNCH_INACTIVE_ADMISSION" = 1 ]; } &&
+   [ -e "$CONFIG/lane-capacity" ] &&
+@@ -4546,6 +4573,16 @@
+   SPAWN_LANE_ADMISSION_LOCK_HELD=1
+   SPAWN_LANE_RC=0
++  if [ "$OVERLAY_ADMIT" = 1 ]; then
++    OVERLAY_WORKLOAD=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_DATA_OVERRIDE=$DATA \
++      "$SCRIPT_DIR/fm-overlay-queue.py" class "$ID" "${PROJ_ABS##*/}" "$KIND" "$BRIEF") || exit 1
++    if [ "$OVERLAY_WORKLOAD" != unknown ]; then
++      OVERLAY_BRIEF_TMP=$(mktemp "$STATE/.overlay-brief.XXXXXX") || exit 1
++      FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_DATA_OVERRIDE=$DATA \
++        "$SCRIPT_DIR/fm-overlay-queue.py" render "$ID" "${PROJ_ABS##*/}" "$KIND" "$BRIEF" "$OVERLAY_WORKLOAD" > "$OVERLAY_BRIEF_TMP" || exit 1
++      BRIEF=$OVERLAY_BRIEF_TMP
++    fi
++  fi
+   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+-    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate </dev/null || SPAWN_LANE_RC=$?
++    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate ${OVERLAY_WORKLOAD:+"$OVERLAY_WORKLOAD"} </dev/null || SPAWN_LANE_RC=$?
+   case "$SPAWN_LANE_RC" in
+     0) ;;
+@@ -4562,4 +4599,8 @@
+   esac
+ fi
++if [ "$OVERLAY_ADMIT" = 1 ] && [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" != 1 ]; then
++  echo 'error: workload scheduling lost its lane admission gate' >&2
++  exit 1
++fi
+ [ -f "$BRIEF" ] || {
+   echo "error: task $ID has no brief at inaccessible data path $BRIEF" >&2
+@@ -4625,4 +4666,8 @@
+   {
+     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
++      if [ "$OVERLAY_WORKLOAD" = light ] || [ "$OVERLAY_WORKLOAD" = coding ]; then
++        printf '\nWorkload reservation: %s. Do not start heavy builds under this reservation.\n' "$OVERLAY_WORKLOAD" &&
++          printf 'Stop before increasing demand and request verified saved-work readmission or an authorized bounded remote job.\n'
++      fi &&
+       printf '\n' &&
+       cat "$SOURCE_BRIEF" &&
+@@ -5190,4 +5235,12 @@
+   fi
+   spawn_preflight_actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
++  if [ -n "${FM_OVERLAY_PLAN:-}" ]; then
++    if [ "$RELAUNCH" -ne 0 ] || [ "$spawn_preflight_actor" != branch ] || ! fm_lease_away_relocated; then
++      echo 'error: overlay automatic starts require a fresh spawn in the current away posture' >&2
++      exit 1
++    fi
++    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_DATA_OVERRIDE=$DATA \
++      "$SCRIPT_DIR/fm-overlay-queue.py" check "$ID" "${PROJ_ABS##*/}" "$KIND" "$DATA/$ID/brief.md" "$OVERLAY_WORKLOAD" || exit 1
++  fi
+   if [ "$RELAUNCH" -ne 1 ] && [ "$spawn_preflight_actor" = branch ] && fm_lease_away_relocated; then
+     if [ "$BACKLOG_ROW_STATE" != "queued no no" ]; then
+@@ -7722,4 +7775,5 @@
+   [ -z "${BUSY_GEN:-}" ] || echo "busy_gen=$BUSY_GEN"
+   echo "spawn_gen=$SPAWN_GEN"
++  [ -z "$OVERLAY_WORKLOAD" ] || echo "workload_class=$OVERLAY_WORKLOAD"
+   # Default-off writes no traceparent= line.
+   # backend= is written only for a non-default (non-tmux) backend, so the
+--- a/bin/fm-progress-sweep.sh
++++ b/bin/fm-progress-sweep.sh
+@@ -105,4 +105,5 @@
+ case "$GRACE" in ''|*[!0-9]*) GRACE=600 ;; esac
+ ALL=0
++QUEUE_READY=0
+ 
+ usage() {
+@@ -113,4 +114,5 @@
+   case "$arg" in
+     --all) ALL=1 ;;
++    --queue-ready) QUEUE_READY=1 ;;
+     -h|--help) usage; exit 0 ;;
+     *) printf 'usage: %s [--all]\n' "$(basename "$0")" >&2; exit 2 ;;
+@@ -222,10 +224,14 @@
+ fm_backlog_backend_manual "$CONFIG" && exit 0
+ 
++if ! ready_out=$(tasks_axi ready 2>&1); then
++  printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
++  exit 1
++fi
++if [ "$QUEUE_READY" -eq 1 ]; then
++  printf '%s\n' "$ready_out" | listing_rows ready 1 | cut -f 1-3
++  exit
++fi
+ if ! inflight_out=$(tasks_axi list --state in_flight --fields blocked,held,hold_kind --limit 100000 2>&1); then
+   printf 'fm-progress-sweep: cannot read In-flight backlog rows: %s\n' "$(printf '%s\n' "$inflight_out" | sed -n '1p')" >&2
+-  exit 1
+-fi
+-if ! ready_out=$(tasks_axi ready 2>&1); then
+-  printf 'fm-progress-sweep: cannot read dispatchable Queued rows: %s\n' "$(printf '%s\n' "$ready_out" | sed -n '1p')" >&2
+   exit 1
+ fi
+@@ -311,4 +317,11 @@
+ [ -n "$ready_rows" ] || exit 0
+ 
++if [ "$away" -eq 1 ] && { [ -e "$CONFIG/overlay-queue.json" ] || [ -L "$CONFIG/overlay-queue.json" ]; }; then
++  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
++    FM_PROJECTS_OVERRIDE="$PROJECTS" "$SCRIPT_DIR/fm-overlay-queue.py" wake "$productive" <<< "$ready_rows"
++  overlay_rc=$?
++  [ "$overlay_rc" -eq 3 ] || exit "$overlay_rc"
++fi
++
+ away_full=0
+ if [ "$away" -eq 1 ]; then
+--- a/bin/fm-branch-prompt.sh
++++ b/bin/fm-branch-prompt.sh
+@@ -112,4 +112,8 @@
+ Attended, you cannot spawn: when your work unblocks a known authorized successor, hand it to MAIN as an action it needs to take, not a silent completion.
+ Away, consider every independent ready item that the current away words actually authorize; never launch a merely queued idea, unhold work, or interpret a queued row with an existing task record as a new launch.
++If the operator supplied config/overlay-queue.json, run bin/fm-overlay-queue.py run on these wakes and after a place is freed.
++For rows covered by a current plan, let that command own launch order, retries, and deferral; do not retry its refusals manually in the same posture.
++Exit 3 means no current plan and leaves ordinary intake unchanged.
++Treat an overlay-queue-zero-progress wake as lack of verified working evidence, not proof that any worker may be released.
+ Reconcile existing ownership first and follow the recovery playbook for a dead worker or missing record; a no-agent capacity hint alone does not release a place.
+ For each authorized successor, use normal intake, claim its task lease, and use `bin/fm-dispatch-resolve.sh` on the written brief and `bin/fm-spawn.sh` with the selected profile and the ordinary project and delivery gates.
+--- a/bin/fm-heavy-build.sh
++++ b/bin/fm-heavy-build.sh
+@@ -43,4 +43,19 @@
+ case "$lock" in */) usage_error ;; /*) ;; *) usage_error ;; esac
+ shift 2
++# Tracked workers must acquire a heavy lane before asking for a build slot.
++# Direct operator invocations still use the original build safety checks.
++if [ -n "${FM_HOME:-}" ] && [ -n "${FM_TASK_ID:-}" ]; then
++  overlay_config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/overlay-queue.json
++  if [ -e "$overlay_config" ] || [ -L "$overlay_config" ]; then
++    case "$FM_TASK_ID" in .*|*[!A-Za-z0-9._-]*) defer 'invalid task identity for workload admission' ;; esac
++    meta="${FM_STATE_OVERRIDE:-$FM_HOME/state}/$FM_TASK_ID.meta"
++    # shellcheck source=bin/fm-worker-occupancy-lib.sh
++    . "$(dirname "${BASH_SOURCE[0]}")/fm-worker-occupancy-lib.sh"
++    if [ ! -f "$meta" ] || [ -L "$meta" ] || [ "$(sed -n 's/^workload_class=//p' "$meta")" != heavy ] ||
++      fm_worker_inactive "$meta"; then
++      defer 'heavy build requires verified saved-work readmission as heavy; no in-place class upgrade'
++    fi
++  fi
++fi
+ if [ "$scoped" = 0 ]; then
+   if [ "$(uname -s)" != Linux ] || ! command -v systemd-run >/dev/null || ! command -v flock >/dev/null; then
