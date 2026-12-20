@@ -60,6 +60,9 @@ elif name == 'fm-spawn.sh':
     cls = subprocess.check_output(prefix + ['class'] + request, text=True).strip()
     subprocess.run(prefix + ['check'] + request + [cls], check=True)
     if task in world.get('project_full', []): sys.exit(75)
+    if task in world.get('delegated', []):
+        brief.with_name('delegate-standalone.result.json').write_text('{"status":"failed"}')
+        sys.exit(76)
     if world.get('slow_spawn'):
         (root / 'spawn-entered').touch()
         for _ in range(250):
@@ -157,6 +160,15 @@ class QueueTest(unittest.TestCase):
         self.call()
         self.assertEqual(self.log(), ['first', 'second', 'large', 'third'])
         self.assertNotIn('unapproved', self.log('resolve'))
+
+    def test_delegation_handoff_is_not_a_spawn_or_retry(self):
+        self.approve(('research', 'light'))
+        self.inputs(['research'], delegated=['research'])
+        self.assertIn('delegation-recorded:review-private-evidence', self.call())
+        self.assertEqual(self.wake(), '')
+        self.call()
+        self.assertEqual(self.log('resolve'), ['research'])
+        self.assertEqual(self.log(), [])
 
     def test_refusals_backoff_and_occupancy_change_rearms(self):
         self.approve(('item', 'light'))

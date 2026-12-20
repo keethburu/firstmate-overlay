@@ -58,10 +58,11 @@ def stage(source, rev, dest, vanilla):
             # on this export, even when called from a Git hook. A failed layer
             # discards the temporary export without publishing a destination.
             env = dict(GIT_ENV, GIT_CEILING_DIRECTORIES=str(export.parent))
-            for patch in (patches / "scheduling.patch", patches / f"{variant}.patch"):
+            for name in ("scheduling.patch", f"{variant}.patch", "delegation.patch"):
                 for opts in (["--check"], []):
-                    subprocess.run(["git", "apply", *opts, patch], env=env, cwd=export, check=True)
-            shutil.copy2(ROOT / "bin/fm-overlay-queue.py", export / "bin/fm-overlay-queue.py")
+                    subprocess.run(["git", "apply", *opts, patches / name], env=env, cwd=export, check=True)
+            for name in ("fm-overlay-queue.py", "fm-overlay-delegate.py", "fm-overlay-delegate.sh"):
+                shutil.copy2(ROOT / "bin" / name, export / "bin" / name)
         # Reserve the exact destination; never overwrite another directory.
         dest.mkdir(mode=0o700)
         try:

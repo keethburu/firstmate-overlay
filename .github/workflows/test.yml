@@ -1,4 +1,4 @@
-name: Offline scheduler tests
+name: Offline overlay tests
 
 on:
   push:
@@ -14,4 +14,4 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -m unittest discover -s tests
-      - run: bash -n tests/capacity.test.sh && bash -n tests/sweep.test.sh
+      - run: bash -n tests/capacity.test.sh && bash -n tests/sweep.test.sh && bash -n bin/fm-overlay-delegate.sh

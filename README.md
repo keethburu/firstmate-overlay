@@ -6,7 +6,11 @@ A heavy build is next in the queue, but the machine doesn't have enough free mem
 - **Bounded backfill and stall recovery:** Work that fits can pass a resource-blocked task, but only a limited number of times. Capacity or occupancy changes can reopen consideration. If work is queued and no worker is verified as working, the watcher requests another scheduling pass without freeing or restarting workers.
 - **Independent updates:** The overlay is staged into a separate export from a compatible Firstmate revision; it doesn't patch the source checkout. Update vanilla Firstmate separately and recheck compatibility before staging a new revision. Changed fingerprints are unsupported until requalified.
 
-This is for Firstmate operators who queue a mix of light investigations, coding tasks, and heavier builds on the same machine. If your workloads are similar or vanilla scheduling already works for you, skip it. The overlay schedules locally only; it doesn't provision or hand off work to the cloud. Benchmark replays simulate scheduling decisions, not measured speedups.
+This is for Firstmate operators who queue a mix of light investigations, coding tasks, and heavier builds on the same machine.
+If your workloads are similar or vanilla scheduling already works for you, skip it.
+The overlay schedules workers locally and doesn't provision remote workers.
+Benchmark replays simulate scheduling decisions, not measured speedups.
+An [optional bounded delegation route](docs/scheduling.md#bounded-advisory-delegation) sends only explicitly approved excerpts to AGY Neon without starting a worker or replacing a validation gate.
 
 See [staging and workload scheduling](docs/scheduling.md) for compatibility, operator controls, isolated verification, and rollback.
 
